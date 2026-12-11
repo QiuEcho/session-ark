@@ -6,6 +6,8 @@ const listeners = new Set();
 ipcRenderer.on('ark:progress', (_e, p) => listeners.forEach(f => f(p)));
 const lanListeners = new Set();
 ipcRenderer.on('ark:lan', (_e, ev) => lanListeners.forEach(f => f(ev)));
+const advisorListeners = new Set();
+ipcRenderer.on('ark:advisor', (_e, ev) => advisorListeners.forEach(f => f(ev)));
 ipcRenderer.on('ark:fullscreen', (_e, on) => document.documentElement.classList.toggle('fs', on));
 
 contextBridge.exposeInMainWorld('ark', {
@@ -40,6 +42,16 @@ contextBridge.exposeInMainWorld('ark', {
   lanUnpair: id => ipcRenderer.invoke('ark:lanUnpair', id),
   lanPull: id => ipcRenderer.invoke('ark:lanPull', id),
   onLan: f => { lanListeners.add(f); return () => lanListeners.delete(f); },
+  // 数字资产顾问（只读备份库；API Key 只进不出，界面拿不到 Key 本身）
+  advisorState: () => ipcRenderer.invoke('ark:advisorState'),
+  advisorSave: patch => ipcRenderer.invoke('ark:advisorSave', patch),
+  advisorTest: o => ipcRenderer.invoke('ark:advisorTest', o),
+  advisorModels: o => ipcRenderer.invoke('ark:advisorModels', o),
+  advisorOpen: id => ipcRenderer.invoke('ark:advisorOpen', id),
+  advisorSend: m => ipcRenderer.invoke('ark:advisorSend', m),
+  advisorStop: id => ipcRenderer.invoke('ark:advisorStop', id),
+  advisorProjects: () => ipcRenderer.invoke('ark:advisorProjects'),
+  onAdvisor: f => { advisorListeners.add(f); return () => advisorListeners.delete(f); },
   onProgress: f => { listeners.add(f); return () => listeners.delete(f); },
 });
 

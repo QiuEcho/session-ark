@@ -128,6 +128,24 @@ write(path.join(home, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 30 }
 // ---------- Codex ----------
 const CODEX_TOPICS = ['重构订单状态机', '给博客加 RSS', '修复图片懒加载闪烁', '接口文档生成', '小程序登录改造', '单元测试补齐',
   '把配置迁到 TOML', 'CI 缓存加速', '数据看板筛选器', '清理废弃依赖', '错误码统一', '日志脱敏', '国际化文案抽取', '定时任务改造', '搜索结果高亮', '性能火焰图分析'];
+// Codex 的聊天正文（和现在的 Codex 一样的格式）：开头是会话信息和 Codex 自己塞进来的环境说明，然后是你和 AI 的对话、工具调用
+function codexRollout(id, cwd, topic, t0) {
+  let t = t0;
+  const at = () => new Date((t += 30e3 + rnd() * 60e3)).toISOString();
+  const item = payload => JSON.stringify({ timestamp: at(), type: 'response_item', payload });
+  const msg = (role, text) => item({ type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] });
+  return [
+    JSON.stringify({ timestamp: at(), type: 'session_meta', payload: { id, cwd, originator: 'codex_vscode', cli_version: '0.80.0' } }),
+    msg('user', `<environment_context>\n  <cwd>${cwd}</cwd>\n</environment_context>`),
+    msg('user', `${topic}，先看看现在的代码`),
+    item({ type: 'function_call', name: 'shell', arguments: '{"command":["rg","--files"]}', call_id: 'c1' }),
+    item({ type: 'function_call_output', call_id: 'c1', output: 'src/index.js' }),
+    msg('assistant', `看过了。「${topic}」主要改两处：入口的配置读取和对应的测试。我先改配置读取。`),
+    msg('user', '可以，改完跑一下测试'),
+    item({ type: 'function_call', name: 'shell', arguments: '{"command":["npm","test"]}', call_id: 'c2' }),
+    msg('assistant', '改好了，测试全部通过。'),
+  ].join('\n') + '\n';
+}
 function fakeCodex(home, ids, ageShift) {
   const warn = process.emitWarning; process.emitWarning = () => {};
   const { DatabaseSync } = require('node:sqlite');
@@ -145,7 +163,7 @@ function fakeCodex(home, ids, ageShift) {
     const t = CODEX_TOPICS[i % CODEX_TOPICS.length], id = `0199${String(i).padStart(4, '0')}-codex-fixture`;
     const ms = NOW - (i * 1.7 + ageShift) * DAY, cms = ms - 2 * DAY;
     const ro = path.join(home, 'sessions', '2026', '12', `rollout-${id}.jsonl`);
-    write(ro, JSON.stringify({ type: 'message', role: 'user', text: t }) + '\n', ms);
+    write(ro, codexRollout(id, projDir(PROJECTS[i % PROJECTS.length]), t, cms), ms);
     ins.run(id, ro, Math.floor(cms / 1000), cms, Math.floor(ms / 1000), ms, 'vscode', projDir(PROJECTS[i % PROJECTS.length]), t, null, t, 0, i === 1 ? 1 : 0,
       ['gpt-5.5-codex', 'gpt-5.5', 'gpt-5.5-codex-mini'][i % 3], t, 20000 + i * 7311);
     h.prepare('insert into thread_items values(?, ?, ?)').run(id, 0, JSON.stringify({ text: t }));
@@ -168,6 +186,34 @@ const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
 fakeCodex(path.join(root, '.codex'), [...range(3, 12), 20, 21, 22], 0.6);   // 这台：12 条（3 条只有这台有）
 
 const data = path.join(root, '备份库');
+function webExports(dataDir) {
+  const dir = path.join(dataDir, '网页导出');
+  const day = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+  const items = [
+    { site: 'chatgpt', id: 'fixture-share-0001', title: '独立开发者怎么定价', at: NOW - 9 * DAY, raw: { format: 'octane', title: '独立开发者怎么定价', sharedContent: { title: '独立开发者怎么定价', originalCreatedAt: NOW - 10 * DAY }, messages: [
+      { role: 'user', content: '我做了一个桌面小工具，不知道该一次性买断还是订阅' },
+      { role: 'assistant', content: '看用户多久用一次、你多久更新一次。偶尔用、更新少，买断更容易卖；天天用、持续更新，订阅更合适。可以先买断，大版本升级再收费。' },
+      { role: 'user', content: '那价格定多少合适' },
+      { role: 'assistant', content: '先看同类工具的价格区间，定在中间偏下，留出早鸟折扣的空间。上线后看转化率再调。' },
+    ] } },
+    { site: 'claude', id: 'fixture-share-0002', title: '用 SQLite 做本地缓存', at: NOW - 3 * DAY, raw: { snapshot_name: '用 SQLite 做本地缓存', created_at: new Date(NOW - 4 * DAY).toISOString(), chat_messages: [
+      { sender: 'human', created_at: new Date(NOW - 4 * DAY).toISOString(), content: [{ type: 'text', text: '桌面应用想缓存接口数据，用 SQLite 还是 JSON 文件' }] },
+      { sender: 'assistant', created_at: new Date(NOW - 4 * DAY + 6e4).toISOString(), content: [{ type: 'text', text: '数据多、要按条件查，用 SQLite；只是几份配置，用 JSON 文件就够了。SQLite 记得开 WAL，写入更稳。' }] },
+    ] } },
+  ];
+  const records = [];
+  for (const it of items) {
+    const SITE = { chatgpt: 'ChatGPT', claude: 'Claude' }[it.site];
+    const base = path.join(dir, SITE, `${day(it.at)} ${it.title}`);
+    const url = `https://${it.site === 'chatgpt' ? 'chatgpt.com' : 'claude.ai'}/share/${it.id}`;
+    write(base + '.json', JSON.stringify({ source: url, site: it.site, exportedAt: it.at, raw: it.raw }, null, 2), it.at);
+    write(base + '.md', `# ${it.title}\n\n（假数据）\n`, it.at);
+    const n = it.raw.messages ? it.raw.messages.length : it.raw.chat_messages.length;
+    records.unshift({ id: it.id, site: it.site, url, title: it.title, messages: n, rounds: Math.ceil(n / 2), created: it.at - DAY, exportedAt: it.at,
+      hash: it.id.slice(-8), md: base + '.md', json: base + '.json', format: 'md', bytes: 1000, preview: [], again: false });
+  }
+  write(path.join(dir, '导出记录.json'), JSON.stringify(records, null, 2), NOW - 3 * DAY);
+}
 (async () => {
 if (backedUp) {
   // 另一台电脑「MacBook Air」上的 Codex：16 条，比这台的新，做过一次备份
@@ -184,6 +230,8 @@ if (backedUp) {
   K.backup(opts);
   fs.renameSync(hold, cDir);
   fs.writeFileSync(path.join(support, 'Claude', 'config.json'), JSON.stringify({ lastKnownAccountUuid: accC }));
+  // 网页导出：两条编的分享对话（ChatGPT、Claude 各一条），和「网页导出」页存下来的格式一样
+  webExports(data);
   // 补几条更早的备份记录（图表用）
   const log = path.join(data, '备份记录.txt');
   const cur = fs.readFileSync(log, 'utf8');

@@ -56,6 +56,9 @@
       <a data-v="settings"><span class="ix">09</span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
         <span class="lb">设置<small>SETTINGS</small></span></a>
+      <a data-v="advisor"><span class="ix">10</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5l1.8 4.9 4.9 1.8-4.9 1.8L10 16.9l-1.8-4.9-4.9-1.8 4.9-1.8z"/><path d="M18 14l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z"/></svg>
+        <span class="lb">数字资产顾问<small>ADVISOR</small></span><span class="badge" id="adBadge" style="display:none">…</span></a>
     </nav>
     <div class="side-sp"></div>
     <div class="vault">
@@ -383,6 +386,38 @@
             <div class="opt"><div><b>启动动画</b><span>每次打开时播放</span></div><div class="ctl"><button class="tg-sw on" id="bootSw"></button></div></div>
             <div class="opt"><div><b>版本</b><span>会话方舟 · SESSION ARK</span></div><div class="ctl path" id="verV">—</div></div>
           </div></div>
+      </div>
+    </section>
+
+    <!-- 10 数字资产顾问 -->
+    <section class="view" id="v-advisor">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="数字资产顾问">数字资产顾问</h1>
+          <div class="sub">DIGITAL ASSET ADVISOR · <em>只读你的备份，给项目和成长上的建议</em></div></div>
+        <div class="acts">
+          <span class="pill" id="adModel"><i class="dot amber"></i>模型 <b>未设置</b></span>
+          <button class="btn" id="adSetBtn">⚙ 模型设置</button>
+          <button class="btn primary" id="adNew">＋ 新对话</button>
+        </div>
+      </div>
+      <div class="ad-grid">
+        <div class="ad-side">
+          <div class="panel ad-scope"><div class="ph"><b>顾问能看的</b><span>// SCOPE</span><div class="r"><button class="btn sm" id="adScopeBtn">调整</button></div></div>
+            <div class="ad-scope-b" id="adScope"><div class="empty">读取中…</div></div></div>
+          <div class="panel ad-hist"><div class="ph"><b>历史对话</b><span>// HISTORY</span></div>
+            <div class="ad-hist-b" id="adHist"></div></div>
+          <div class="ad-lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+            <span><b>只读顾问</b>没有任何能改动、删除备份的功能。想让它看到最新的聊天，先点「立即备份」。</span></div>
+        </div>
+        <div class="panel ad-chat">
+          <div class="ph"><b id="adTitle">新对话</b><span>// CONVERSATION</span><div class="r"><span class="ad-usage" id="adUsage"></span></div></div>
+          <div class="ad-msgs" id="adMsgs"></div>
+          <div class="ad-input">
+            <textarea id="adText" rows="2" spellcheck="false" placeholder="问点什么，比如：我最近哪方面进步最大？哪个项目最值得继续做？（Enter 发送，Shift + Enter 换行）"></textarea>
+            <button class="btn primary" id="adSend">发送</button>
+            <button class="btn ad-stop" id="adStop" style="display:none">■ 停止</button>
+          </div>
+        </div>
       </div>
     </section>
   </main>

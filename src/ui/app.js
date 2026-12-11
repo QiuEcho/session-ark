@@ -1188,19 +1188,384 @@ $('#dataDirOpen').onclick=()=>{if(ST)call('reveal',ST.prefs.dataDir).catch(()=>{
 VIEWS.settings={enter(){}};
 
 /* ============================================================
-   键盘：1-9 切换页面 · 空格 开始同步 · R 复位 · B 重播开场
+   10 数字资产顾问：只读备份库，给项目和成长上的建议
    ============================================================ */
-const ORDER=['overview','sync','codex','web','migrate','archive','timeline','security','settings'];
+const AD={st:null,cat:null,cur:null,running:false,pending:false,raf:0,open:new Set(),hint:''};
+const AD_ICON={list_projects:'▦',list_sessions:'☰',read_session:'▤',search:'⌕',read_notes:'✎'};
+const fmtTok=n=>{n=n||0;return n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e4?(n/1e3).toFixed(1)+'K':String(n);};
+
+/** 安全的 Markdown：先整体转义；链接只显示文字，图片只显示说明，不加载任何外部内容。 */
+function mdSafe(src){
+  const lines=String(src||'').replace(/\r\n?/g,'\n').split('\n');
+  const out=[];let i=0;
+  const inline=s=>{
+    let t=esc(s);const codes=[];
+    t=t.replace(/`([^`]+)`/g,(m,c)=>{codes.push(c);return '\u0000'+(codes.length-1)+'\u0000';});
+    t=t.replace(/!\[([^\]]*)\]\([^)]*\)/g,(m,a)=>`<span class="ad-img">［图片${a?'：'+a:''}］</span>`);
+    t=t.replace(/\[([^\]]+)\]\(([^)\s]*)[^)]*\)/g,(m,a,u)=>`<span class="ad-link" title="${u}">${a}</span>`);
+    t=t.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/__(.+?)__/g,'<b>$1</b>');
+    t=t.replace(/(^|[^*\w])\*(?!\s)([^*]+?)\*(?!\*)/g,'$1<i>$2</i>');
+    t=t.replace(/~~(.+?)~~/g,'<s>$1</s>');
+    return t.replace(/\u0000(\d+)\u0000/g,(m,k)=>`<code>${codes[+k]}</code>`);
+  };
+  const LIST=/^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const isTable=k=>/^\s*\|.*\|\s*$/.test(lines[k]||'');
+  const isSep=k=>/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[k]||'');
+  while(i<lines.length){
+    const l=lines[i];let m;
+    if(/^\s*```/.test(l)){const buf=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i])){buf.push(lines[i]);i++;}i++;out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`);continue;}
+    if(/^\s*$/.test(l)){i++;continue;}
+    if((m=/^\s*(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l))){const h=m[1].length<=2?'h3':'h4';out.push(`<${h}>${inline(m[2])}</${h}>`);i++;continue;}
+    if(/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)){out.push('<hr>');i++;continue;}
+    if(isTable(i)&&isSep(i+1)){
+      const cells=r=>r.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(c=>c.trim());
+      const head=cells(l);i+=2;const rows=[];
+      while(i<lines.length&&isTable(i)){rows.push(cells(lines[i]));i++;}
+      out.push(`<div class="ad-tbl"><table><thead><tr>${head.map(c=>`<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${head.map((_,k)=>`<td>${inline(r[k]||'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      continue;
+    }
+    if(/^\s*>/.test(l)){const buf=[];while(i<lines.length&&/^\s*>/.test(lines[i])){buf.push(lines[i].replace(/^\s*>\s?/,''));i++;}out.push(`<blockquote>${buf.map(inline).join('<br>')}</blockquote>`);continue;}
+    if(LIST.test(l)){
+      const items=[];
+      while(i<lines.length){
+        const s=lines[i],mm=LIST.exec(s);
+        if(mm){const ind=mm[1].replace(/\t/g,'    ').length;items.push({d:ind>=6?2:ind>=2?1:0,o:/\d/.test(mm[2]),n:parseInt(mm[2],10)||1,t:mm[3]});i++;}
+        else if(items.length&&/^\s{2,}\S/.test(s)){items[items.length-1].t+=' '+s.trim();i++;}
+        else if(/^\s*$/.test(s)&&LIST.test(lines[i+1]||'')){i++;}
+        else break;
+      }
+      let html='';const stack=[];
+      for(const it of items){
+        while(stack.length&&stack[stack.length-1].d>it.d)html+=`</li></${stack.pop().tag}>`;
+        const top=stack[stack.length-1];
+        if(!top||top.d<it.d){const tag=it.o?'ol':'ul';stack.push({d:it.d,tag});html+=`<${tag}${it.o&&it.n>1?` start="${it.n}"`:''}><li>`;}
+        else html+='</li><li>';
+        html+=inline(it.t);
+      }
+      while(stack.length)html+=`</li></${stack.pop().tag}>`;
+      out.push(html);continue;
+    }
+    const buf=[l];i++;
+    while(i<lines.length&&!/^\s*$/.test(lines[i])&&!/^\s*(#{1,6}\s|```|>)/.test(lines[i])&&!LIST.test(lines[i])&&!(isTable(i)&&isSep(i+1)))
+      {buf.push(lines[i]);i++;}
+    out.push(`<p>${buf.map(inline).join('<br>')}</p>`);
+  }
+  return out.join('');
+}
+
+function adAppend(reply,kind,text){const last=reply.parts[reply.parts.length-1];if(last&&last.type===kind)last.text+=text;else reply.parts.push({type:kind,text});}
+function adProviderName(){
+  const s=AD.st;if(!s)return '';
+  if(s.provider==='anthropic')return 'Claude';
+  const p=s.presets.find(x=>x.id===s.openai.preset);return p?p.name.replace(/（.*）/,''):'OpenAI 兼容';
+}
+function adModelName(){const s=AD.st;return s?(s.provider==='anthropic'?s.anthropic.model:s.openai.model):'';}
+function adReady(){
+  const s=AD.st;if(!s)return false;
+  if(s.provider==='anthropic')return !!(s.anthropic.key&&s.anthropic.model);
+  const p=s.presets.find(x=>x.id===s.openai.preset)||{};
+  return !!(s.openai.base&&s.openai.model&&(s.openai.key||p.noKey||/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(s.openai.base)));
+}
+
+async function adEnter(){
+  try{AD.st=await call('advisorState');}catch(e){toast('顾问没能打开',e.message,'warn',7000);return;}
+  adChrome();adHist();
+  if(!AD.cur)adRender();
+  if(!AD.st.consent){setTimeout(adConsent,350);}
+  call('advisorProjects').then(c=>{AD.cat=c;adScope();if(!AD.cur)adRender();}).catch(()=>{AD.cat=null;adScope();});
+  setTimeout(()=>{if(CUR==='advisor'&&!MODAL)$('#adText').focus();},400);
+}
+function adChrome(){
+  const s=AD.st,ready=adReady();
+  $('#adModel').innerHTML=ready?`<i class="dot"></i>${esc(adProviderName())} <b>${esc(adModelName())}</b>${s.provider==='anthropic'?` · ${s.anthropic.depth==='standard'?'标准':'深入'}`:''}`
+    :'<i class="dot amber"></i>模型 <b>未设置</b>';
+  adButtons();
+}
+function adButtons(){
+  $('#adSend').style.display=AD.running?'none':'';
+  $('#adStop').style.display=AD.running?'':'none';
+  $('#adNew').disabled=AD.running;
+  $$('.ad-card').forEach(b=>b.disabled=AD.running);
+  const bd=$('#adBadge');bd.style.display=AD.running?'':'none';
+}
+function adScope(){
+  const s=AD.st&&AD.st.scope,c=AD.cat&&AD.cat.counts;
+  if(!s){$('#adScope').innerHTML='<div class="empty">读取中…</div>';return;}
+  const row=(on,label,n,u)=>`<div class="row${on?'':' off'}"><i>${on?'✓':'—'}</i><span>${label}</span><b>${c?(n||0)+' '+u:'—'}</b></div>`;
+  const more=[];
+  if(s.excludeProjects.length)more.push(`排除了 ${s.excludeProjects.length} 个项目`);
+  if(c&&c.deleted&&!s.includeDeleted)more.push(`不看 ${c.deleted} 条你在 App 里删掉的会话`);
+  if(c&&c.deleted&&s.includeDeleted)more.push(`也看你在 App 里删掉的 ${c.deleted} 条会话`);
+  $('#adScope').innerHTML=row(s.claude,'Claude Code',c&&c.claude,'条')+row(s.codex,'Codex',c&&c.codex,'条')+row(s.web,'网页对话',c&&c.web,'条')+row(s.notes,'规则和记忆笔记',c&&c.notes,'份')
+    +(more.length?`<div class="more">${esc(more.join('；'))}</div>`:'');
+}
+function adHist(){
+  const L=(AD.st&&AD.st.chats)||[];
+  const run=new Set((AD.st&&AD.st.running)||[]);
+  $('#adHist').innerHTML=L.map((c,n)=>`<div class="ad-h${AD.cur&&AD.cur.id===c.id?' on':''}" data-id="${esc(c.id)}" style="animation-delay:${Math.min(n,15)*25}ms">
+    <b title="${esc(c.title)}">${esc(c.title)}</b><small>${fmtStamp(c.updated)} · ${c.turns} 问${c.model?' · '+esc(c.model):''}${run.has(c.id)?'<em class="live">回答中</em>':''}</small></div>`).join('')
+    ||'<div class="empty">还没有对话。<br>右边点一张卡片，或者直接问它。</div>';
+  $$('#adHist .ad-h').forEach(el=>el.onclick=()=>adOpen(el.dataset.id));
+}
+async function adOpen(id){
+  if(AD.running&&AD.cur&&AD.cur.id!==id){toast('顾问正在回答','等它说完或者点「停止」，再切换对话。','info',4000);return;}
+  try{AD.cur=await call('advisorOpen',id);}catch(e){toast('打不开这个对话',e.message,'warn',6000);return;}
+  AD.open.clear();SFX.blip();adHist();adRender(true);
+}
+function adNew(){if(AD.running)return;AD.cur=null;AD.open.clear();SFX.blip();adHist();adRender();$('#adText').focus();}
+
+function adReplyHtml(r,idx){
+  const parts=r.parts||[];let html='';let k=0;
+  while(k<parts.length){
+    const p=parts[k];
+    if(p.type==='tool'){
+      const g=[];while(k<parts.length&&parts[k].type==='tool'){g.push(parts[k]);k++;}
+      html+=`<div class="ad-steps">${g.map(x=>`<div class="ad-step${x.running?' run':x.ok?' ok':' bad'}"><i>${AD_ICON[x.name]||'•'}</i><span title="${esc(x.label)}">${esc(x.label)}</span>${x.error?`<em title="${esc(x.error)}">${esc(x.error)}</em>`:''}<b>${x.running?'':x.ok?'✓':'✕'}</b></div>`).join('')}</div>`;
+      continue;
+    }
+    if(p.type==='thinking'){
+      const key=idx+':'+k,live=!r.done&&k===parts.length-1;
+      const tail=p.text.replace(/\s+/g,' ').trim().slice(-60);
+      html+=`<details class="ad-think" data-k="${key}"${AD.open.has(key)?' open':''}><summary>${live?'正在思考':'思考过程'}<em>${esc(tail)}</em></summary><div>${esc(p.text)}</div></details>`;
+    }else if(p.type==='text')html+=`<div class="ad-md">${mdSafe(p.text)}</div>`;
+    else if(p.type==='notice')html+=`<div class="ad-note${p.error?' err':''}">${esc(p.text)}</div>`;
+    k++;
+  }
+  const last=parts[parts.length-1];
+  if(!r.done&&(!last||last.type!=='text'||!last.text))html+='<div class="ad-typing"><i></i><i></i><i></i></div>';
+  const u=r.usage||{};
+  const foot=r.done&&(u.input||u.output)?`<div class="ad-foot">${esc(r.model||'')} · 输入 ${fmtTok(u.input)}${u.cached?`（其中缓存 ${fmtTok(u.cached)}）`:''} · 输出 ${fmtTok(u.output)} token</div>`:'';
+  const hasText=parts.some(x=>x.type==='text'&&x.text);
+  return `<div class="who"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M10 3.5l1.8 4.9 4.9 1.8-4.9 1.8L10 16.9l-1.8-4.9-4.9-1.8 4.9-1.8z"/></svg>ADVISOR${r.done&&hasText?`<button class="cp" data-cp="${idx}">复制</button>`:''}</div>${html}${foot}`;
+}
+function adHello(){
+  const c=AD.cat&&AD.cat.counts,s=AD.st&&AD.st.scope;
+  const n=c&&s?(s.claude&&c.claude||0)+(s.codex&&c.codex||0)+(s.web&&c.web||0):0;
+  const parts=c&&s?[s.claude&&c.claude?`Claude Code ${c.claude}`:'',s.codex&&c.codex?`Codex ${c.codex}`:'',s.web&&c.web?`网页对话 ${c.web}`:''].filter(Boolean).join(' · '):'';
+  const intro=c?(n?`我会读你备份库里的 <b>${n}</b> 条会话（${esc(parts)}）${s.notes&&c.notes?`和 <b>${c.notes}</b> 份规则、记忆笔记`:''}，从里面找出你的项目进展、成长轨迹和工作习惯，给你具体的建议。只读，不改任何备份。`
+    :'备份库里还没有能看的会话。先在「一键同步」或「Codex」页做一次备份，再来找我。')
+    :'正在读取备份库…';
+  const warn=AD.st&&!adReady()?`<div class="ad-warn"><span>先在右上角「模型设置」里填上你的 API Key：可以用 Claude，也可以用 DeepSeek、通义千问、Kimi 等国内模型。</span><button class="btn sm" id="adGoSet">去设置</button></div>`:'';
+  const cards=((AD.st&&AD.st.quick)||[]).map((q,i)=>`<button class="ad-card" data-q="${esc(q.id)}" style="animation-delay:${i*60}ms"${AD.running?' disabled':''}><b>${esc(q.title)}</b><small>${esc(q.desc)}</small></button>`).join('');
+  return `<div class="ad-hello"><div class="ad-orb"></div><h2>你的数字资产顾问</h2><p>${intro}</p>${warn}<div class="ad-cards">${cards}</div></div>`;
+}
+function adUsage(){
+  const u=AD.cur&&AD.cur.usage;
+  $('#adUsage').textContent=u&&(u.input||u.output)?`本对话共用 输入 ${fmtTok(u.input)} · 输出 ${fmtTok(u.output)} token`:'';
+}
+function adRender(toBottom){
+  const box=$('#adMsgs');
+  $('#adTitle').textContent=AD.cur?AD.cur.title||'对话':'新对话';
+  adUsage();
+  if(!AD.cur||!AD.cur.view.length){
+    box.innerHTML=adHello();
+    $$('#adMsgs .ad-card').forEach(b=>b.onclick=()=>{const q=AD.st.quick.find(x=>x.id===b.dataset.q);if(q)adQuick(q.id);});
+    const g=$('#adGoSet');if(g)g.onclick=()=>adSettings();
+    return;
+  }
+  box.innerHTML=AD.cur.view.map((v,i)=>v.role==='user'?`<div class="ad-msg u">${esc(v.text)}</div>`:`<div class="ad-msg a" data-i="${i}">${adReplyHtml(v,i)}</div>`).join('');
+  if(toBottom!==false)box.scrollTop=box.scrollHeight;
+}
+/** 只重画最后一条回答（流式输出时用）。 */
+function adPaint(){
+  if(AD.raf)return;
+  AD.raf=requestAnimationFrame(()=>{
+    AD.raf=0;if(!AD.cur||CUR!=='advisor')return;
+    const box=$('#adMsgs'),v=AD.cur.view,i=v.length-1,r=v[i];
+    if(!r||r.role!=='assistant'){adRender();return;}
+    const near=box.scrollHeight-box.scrollTop-box.clientHeight<90;
+    let el=box.querySelector(`.ad-msg.a[data-i="${i}"]`);
+    if(!el){adRender();return;}
+    el.innerHTML=adReplyHtml(r,i);
+    adUsage();
+    if(near)box.scrollTop=box.scrollHeight;
+  });
+}
+$('#adMsgs').addEventListener('click',e=>{
+  const s=e.target.closest('summary');
+  if(s){const d=s.parentElement;const k=d.dataset.k;if(k){if(d.open)AD.open.delete(k);else AD.open.add(k);}return;}
+  const cp=e.target.closest('[data-cp]');
+  if(cp&&AD.cur){const r=AD.cur.view[+cp.dataset.cp];const t=(r.parts||[]).filter(p=>p.type==='text').map(p=>p.text).join('\n\n');
+    navigator.clipboard.writeText(t).then(()=>toast('已复制','回答的文字已经复制，可以粘贴到笔记里。','ok',2500),()=>toast('没复制成功','可以选中文字后按 ⌘C / Ctrl+C。','warn',4000));}
+});
+
+async function adSend(text){
+  text=String(text==null?$('#adText').value:text).trim();
+  if(!text||AD.running)return;
+  if(!AD.st)return;
+  if(!AD.st.consent){adConsent();return;}
+  if(!adReady()){adSettings();return;}
+  AD.running=true;AD.pending=true;adButtons();SFX.blip();
+  const fresh=!AD.cur;
+  if(fresh)AD.cur={id:null,title:text.replace(/\s+/g,' ').slice(0,30),view:[],usage:{input:0,output:0,cached:0}};
+  AD.cur.view.push({role:'user',text,time:Date.now()});
+  if(text===$('#adText').value.trim())$('#adText').value='';
+  adRender();
+  try{
+    const r=await call('advisorSend',{chatId:AD.cur.id,text});
+    AD.cur.id=r.chatId;AD.pending=false;
+    if(AD.running)try{AD.st=await call('advisorState');adHist();}catch(e){}
+  }catch(e){
+    AD.running=false;AD.pending=false;
+    const v=AD.cur.view;if(v.length&&v[v.length-1].role==='user')v.pop();
+    if(fresh&&!v.length)AD.cur=null;
+    if(!$('#adText').value)$('#adText').value=text;
+    adButtons();adRender();
+    toast('没发出去',e.message,'warn',8000);
+    if(e.code==='NO_KEY'||e.code==='CONFIG')adSettings();
+    else if(e.code==='CONSENT')adConsent();
+  }
+}
+function adQuick(id){const q=AD.st&&AD.st.quick.find(x=>x.id===id);if(q)adSend(q.prompt||q.title);}
+async function adStop(){if(!AD.running)return;try{await call('advisorStop',AD.cur&&AD.cur.id||'');}catch(e){}}
+
+if(ARK&&ARK.onAdvisor)ARK.onAdvisor(ev=>{
+  if(AD.cur&&!AD.cur.id&&AD.pending&&ev.chatId)AD.cur.id=ev.chatId;
+  const mine=AD.cur&&ev.chatId===AD.cur.id;
+  if(ev.type==='idle'){
+    AD.running=false;AD.pending=false;adButtons();
+    call('advisorState').then(s=>{AD.st=s;adChrome();adHist();}).catch(()=>{});
+    if(mine)call('advisorOpen',ev.chatId).then(c=>{if(AD.cur&&AD.cur.id===c.id){AD.cur=c;if(CUR==='advisor')adRender();}}).catch(()=>{});
+    if(CUR!=='advisor'&&mine)toast('顾问回答好了','去「数字资产顾问」页看看。','ok',5000);
+    return;
+  }
+  if(ev.type==='warn'){toast('顾问',ev.text,'warn',7000);return;}
+  if(!mine)return;
+  const v=AD.cur.view,last=v[v.length-1];
+  if(ev.type==='reply'){if(last&&last.role==='assistant')v[v.length-1]=ev.reply;else v.push(ev.reply);adPaint();}
+  else if(ev.type==='deltas'){if(last&&last.role==='assistant')for(const d of ev.items)adAppend(last,d.kind,d.text);adPaint();}
+  else if(ev.type==='done'){AD.cur.usage=ev.usage;adUsage();}
+});
+
+/** 第一次用：说明顾问怎么用数据，点「知道了」才能用。 */
+async function adConsent(){
+  if(MODAL||!AD.st||AD.st.consent)return;
+  const v=await modal('开始之前，请看一下','DIGITAL ASSET ADVISOR · 顾问怎么用你的数据',`<ul class="ad-consent">
+    <li><b>只读。</b>顾问只能读备份库，没有任何能改动、删除备份文件的功能。</li>
+    <li><b>会发给你选的模型服务商。</b>回答问题时，它会把查到的聊天片段发给你在「模型设置」里选的服务商（比如 Anthropic、DeepSeek）去分析。发出去之前，看起来像密码、密钥的内容会先遮住。服务商怎么处理这些内容，以它们自己的隐私政策为准。</li>
+    <li><b>可以控制范围。</b>不想让顾问看到的项目，可以在左边「顾问能看的」里排除；你在 App 里删掉的会话默认不看。</li>
+    <li><b>费用由你的 API 账户支付。</b>每次回答用了多少 token，页面上都会显示。</li>
+    <li><b>只是建议。</b>顾问的分析可能有偏差，重要的决定请自己判断。</li></ul>`,
+    [{label:'暂不使用',value:null},{label:'知道了，开始使用',primary:true,value:'ok'}]);
+  if(v!=='ok'){if(CUR==='advisor')go('overview');return;}
+  try{AD.st=await call('advisorSave',{consent:true});adChrome();adRender();if(!adReady())setTimeout(adSettings,300);}catch(e){toast('没保存上',e.message,'warn',6000);}
+}
+
+/** 模型设置。Key 只进不出：界面上只看得到末四位。 */
+async function adSettings(){
+  if(MODAL)return;
+  try{AD.st=await call('advisorState');}catch(e){toast('读不到设置',e.message,'warn',6000);return;}
+  const s=AD.st,P=s.presets;
+  let prov=s.provider,depth=s.anthropic.depth,forgetA=false,forgetO=false;
+  const keyPh=(k,dflt)=>k?`已保存 …${k.tail}${k.memoryOnly?'（只在内存里）':''}，不改就留空`:dflt;
+  const html=`<div class="ad-set">
+    <div class="ad-seg" id="asProv"><button data-p="anthropic">Claude 官方<small>Anthropic · 也可以填中转地址</small></button><button data-p="openai">国内模型 / OpenAI 兼容<small>DeepSeek · 通义千问 · Kimi · 智谱 …</small></button></div>
+    <div id="asA" class="ad-set">
+      <label>接口地址<input id="asABase" value="${esc(s.anthropic.base)}" spellcheck="false"><small>用官方地址就不用改；用中转服务就填中转地址（例如 https://xxx.com）</small></label>
+      <label>API Key<input id="asAKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(keyPh(s.anthropic.key,'sk-ant-…（在 console.anthropic.com 创建）'))}">
+        <span class="ad-keyrow"><small>用系统钥匙串加密保存在本机</small>${s.anthropic.key?'<button type="button" id="asAForget">不再保存这个 Key</button>':''}</span></label>
+      <label>模型<div class="ad-row"><input id="asAModel" list="asAList" value="${esc(s.anthropic.model)}" spellcheck="false"><button type="button" class="btn sm" id="asAFetch">获取模型列表</button></div><datalist id="asAList"></datalist>
+        <small>默认 ${esc(s.defaultModel)}。想省钱可以换 claude-sonnet-5-5。</small></label>
+      <label>分析深度<div class="ad-seg" id="asDepth"><button type="button" data-d="standard">标准<small>更快、更省</small></button><button type="button" data-d="deep">深入<small>想得更多，适合做分析</small></button></div></label>
+    </div>
+    <div id="asO" class="ad-set">
+      <label>服务商<select id="asOPre">${P.map(p=>`<option value="${esc(p.id)}"${p.id===s.openai.preset?' selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label>接口地址<input id="asOBase" value="${esc(s.openai.base)}" placeholder="https://…/v1" spellcheck="false"><small>选了服务商会自动填好；用别的兼容服务就填它的地址</small></label>
+      <label>API Key<input id="asOKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(keyPh(s.openai.key,'在服务商的控制台创建'))}">
+        <span class="ad-keyrow"><small>用系统钥匙串加密保存在本机</small>${s.openai.key?'<button type="button" id="asOForget">不再保存这个 Key</button>':''}</span></label>
+      <label>模型<div class="ad-row"><input id="asOModel" list="asOList" value="${esc(s.openai.model)}" placeholder="点右边获取，或者直接填模型名" spellcheck="false"><button type="button" class="btn sm" id="asOFetch">获取模型列表</button></div><datalist id="asOList"></datalist></label>
+    </div>
+    <div class="ad-test"><button type="button" class="btn sm" id="asTest">测试连接</button><span id="asTestR">只查一下模型列表，不花 token。</span></div>
+    <div class="note">Key 只在发请求时用，界面上看不到完整的 Key；不会写进备份库，也不跟局域网同步。</div>
+  </div>`;
+  const p=modal('模型设置','MODEL · 用你自己的 API',html,[{label:'取消',value:null},{label:'保存',primary:true,value:'save'}]);
+  const showProv=()=>{$$('#asProv button').forEach(b=>b.classList.toggle('on',b.dataset.p===prov));$('#asA').style.display=prov==='anthropic'?'':'none';$('#asO').style.display=prov==='openai'?'':'none';$('#asTestR').className='';$('#asTestR').textContent='只查一下模型列表，不花 token。';};
+  const showDepth=()=>$$('#asDepth button').forEach(b=>b.classList.toggle('on',b.dataset.d===depth));
+  $$('#asProv button').forEach(b=>b.onclick=()=>{prov=b.dataset.p;showProv();});
+  $$('#asDepth button').forEach(b=>b.onclick=()=>{depth=b.dataset.d;showDepth();});
+  $('#asOPre').onchange=()=>{const pr=P.find(x=>x.id===$('#asOPre').value)||{};
+    if(pr.id!=='custom'){$('#asOBase').value=pr.base||'';$('#asOModel').value=pr.model||'';}
+    $('#asOKey').placeholder=pr.noKey?'本机 Ollama 不用填':(s.openai.key&&pr.base===s.openai.base?keyPh(s.openai.key,''):'在服务商的控制台创建');};
+  const fa=$('#asAForget');if(fa)fa.onclick=()=>{forgetA=!forgetA;fa.classList.toggle('on',forgetA);fa.textContent=forgetA?'保存时会忘掉这个 Key（点这里撤销）':'不再保存这个 Key';};
+  const fo=$('#asOForget');if(fo)fo.onclick=()=>{forgetO=!forgetO;fo.classList.toggle('on',forgetO);fo.textContent=forgetO?'保存时会忘掉这个 Key（点这里撤销）':'不再保存这个 Key';};
+  const override=()=>prov==='anthropic'
+    ?{provider:'anthropic',base:$('#asABase').value.trim(),model:$('#asAModel').value.trim(),key:$('#asAKey').value.trim()||undefined}
+    :{provider:'openai',preset:$('#asOPre').value,base:$('#asOBase').value.trim(),model:$('#asOModel').value.trim(),key:$('#asOKey').value.trim()||undefined};
+  const res=(t,cls)=>{const el=$('#asTestR');el.className=cls||'';el.textContent=t;};
+  const fetchModels=async(listSel,inputSel)=>{
+    res('正在获取模型列表…');
+    try{const L=await call('advisorModels',override());$(listSel).innerHTML=L.map(m=>`<option value="${esc(m.id)}">${esc(m.name&&m.name!==m.id?m.name:'')}</option>`).join('');
+      res(L.length?`找到 ${L.length} 个模型。点「模型」输入框就能选。`:'服务商没有返回任何模型，可以直接填模型名。',L.length?'ok':'');
+      if(L.length&&!$(inputSel).value)$(inputSel).value=L[0].id;$(inputSel).focus();}
+    catch(e){res(e.message,'err');}
+  };
+  $('#asAFetch').onclick=()=>fetchModels('#asAList','#asAModel');
+  $('#asOFetch').onclick=()=>fetchModels('#asOList','#asOModel');
+  $('#asTest').onclick=async()=>{res('正在连接…');
+    try{const r=await call('advisorTest',override());res(r.note||`连接成功，能用的模型有 ${r.count} 个${r.sample&&r.sample.length?'：'+r.sample.slice(0,4).join('、')+(r.count>4?' 等':''):''}。`,r.warn?'err':'ok');}
+    catch(e){res(e.message,'err');}};
+  showProv();showDepth();
+  $$('.ad-set input').forEach(el=>el.addEventListener('keydown',e=>e.stopPropagation()));
+  const v=await p;
+  if(v!=='save')return;
+  const patch={provider:prov,anthropic:{base:$('#asABase').value.trim(),model:$('#asAModel').value.trim(),depth},
+    openai:{preset:$('#asOPre').value,base:$('#asOBase').value.trim(),model:$('#asOModel').value.trim()}};
+  const ak=$('#asAKey').value.trim(),ok=$('#asOKey').value.trim();
+  if(ak)patch.anthropicKey=ak;else if(forgetA)patch.anthropicKey='';
+  if(ok)patch.openaiKey=ok;else if(forgetO)patch.openaiKey='';
+  $('#asAKey').value='';$('#asOKey').value='';
+  try{AD.st=await call('advisorSave',patch);adChrome();if(!AD.cur)adRender();
+    toast('已保存',adReady()?`顾问会用 ${adProviderName()} · ${adModelName()} 回答。`:'还差 API Key 或模型名，填好才能开始。',adReady()?'ok':'warn',5000);
+    for(const n of AD.st.notes||[])toast('提醒',n,'warn',8000);}
+  catch(e){toast('没保存上',e.message,'warn',7000);}
+}
+
+/** 顾问能看的范围。 */
+async function adScopeEdit(){
+  if(MODAL||!AD.st)return;
+  if(!AD.cat)try{AD.cat=await call('advisorProjects');}catch(e){}
+  const s=JSON.parse(JSON.stringify(AD.st.scope)),c=(AD.cat&&AD.cat.counts)||{},projects=(AD.cat&&AD.cat.projects)||[];
+  const ex=new Set(s.excludeProjects);
+  const sw=(k,label,sub)=>`<div class="ad-sw"><span>${label}<small>${sub}</small></span><button type="button" class="tg-sw${s[k]?' on':''}" data-k="${k}"></button></div>`;
+  const html=`<div class="ad-scope-m">
+    ${sw('claude','Claude Code',`${c.claude||0} 条会话`)}${sw('codex','Codex',`${c.codex||0} 条会话`)}${sw('web','网页对话',`${c.web||0} 条（从分享链接导出的 ChatGPT、Claude 对话）`)}
+    ${sw('notes','规则和记忆笔记',`${c.notes||0} 份（CLAUDE.md、AGENTS.md、项目记忆）`)}
+    ${sw('includeDeleted','也看你在 App 里删掉的会话',`${c.deleted||0} 条，默认不看`)}
+    <div>不让顾问看的项目（点一下排除，再点一下恢复）：</div>
+    <div class="ad-pick">${projects.map((p,i)=>`<div data-i="${i}" class="${ex.has(p.key)?'x':''}"><i>${ex.has(p.key)?'✕':''}</i><span>${esc(p.label)}</span><em>${p.count} 条 · ${fmtStamp(p.last)}</em></div>`).join('')||'<div>还没有项目</div>'}</div>
+  </div>`;
+  const p=modal('顾问能看的范围','SCOPE · 不想让它看的就关掉',html,[{label:'取消',value:null},{label:'保存',primary:true,value:'save'}]);
+  $$('.ad-scope-m .tg-sw').forEach(b=>b.onclick=()=>{s[b.dataset.k]=!s[b.dataset.k];b.classList.toggle('on',s[b.dataset.k]);});
+  $$('.ad-pick div[data-i]').forEach(el=>el.onclick=()=>{const pr=projects[+el.dataset.i];if(ex.has(pr.key))ex.delete(pr.key);else ex.add(pr.key);const x=ex.has(pr.key);el.classList.toggle('x',x);el.querySelector('i').textContent=x?'✕':'';});
+  if(await p!=='save')return;
+  s.excludeProjects=[...ex];
+  try{AD.st=await call('advisorSave',{scope:s});adScope();if(!AD.cur)adRender();toast('范围已更新','顾问之后查阅时就按新的范围来。','ok',4000);}
+  catch(e){toast('没保存上',e.message,'warn',6000);}
+}
+
+$('#adSetBtn').onclick=()=>adSettings();
+$('#adNew').onclick=()=>adNew();
+$('#adScopeBtn').onclick=()=>adScopeEdit();
+$('#adSend').onclick=()=>adSend();
+$('#adStop').onclick=()=>adStop();
+$('#adText').onkeydown=e=>{e.stopPropagation();if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();adSend();}};
+$('#adText').oninput=()=>{const t=$('#adText');t.style.height='auto';t.style.height=Math.min(150,t.scrollHeight+2)+'px';};
+VIEWS.advisor={enter(){adEnter();},primary(){$('#adText').focus();}};
+
+/* ============================================================
+   键盘：1-9、0 切换页面 · 空格 开始同步 · R 复位 · B 重播开场
+   ============================================================ */
+const ORDER=['overview','sync','codex','web','migrate','archive','timeline','security','settings','advisor'];
 addEventListener('keydown',e=>{
   if(e.metaKey||e.ctrlKey||e.altKey)return;
   if(MODAL){if(e.key==='Escape')MODAL.close();return;}
-  if(e.target&&e.target.tagName==='INPUT')return;
-  if(e.key>='1'&&e.key<='9'){go(ORDER[+e.key-1]);}
+  if(e.target&&(/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)||e.target.isContentEditable))return;
+  if(e.key>='0'&&e.key<='9'){go(ORDER[e.key==='0'?9:+e.key-1]);}
   else if(e.key===' '||e.key==='Enter'){e.preventDefault();VIEWS[CUR]&&VIEWS[CUR].primary&&VIEWS[CUR].primary();}
   else if(e.key==='r'||e.key==='R'){$('#toasts').innerHTML='';VIEWS[CUR]&&VIEWS[CUR].reset&&VIEWS[CUR].reset();}
   else if(e.key==='b'||e.key==='B'){boot(true);}
 });
-addEventListener('contextmenu',e=>{if(!e.target.closest('input,.kv,.bub'))e.preventDefault();});
+addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea,.kv,.bub,.ad-msgs'))e.preventDefault();});
 
 /* ============================================================
    主循环 / 启动

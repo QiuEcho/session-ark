@@ -65,3 +65,56 @@ test('界面上没有删除备份的按钮或接口', () => {
     assert.ok(!new RegExp(`ipcMain\\.handle\\('ark:\\w*${word}`, 'i').test(main), `main 里不应该有 ${word} 接口`);
   }
 });
+
+// ───────── 数字资产顾问：只读铁律 ─────────
+// 顾问读备份库的代码（src/advisor/ 下除 store.js 外的所有文件，和它用的 webnormalize.js）里，
+// 不许出现任何写盘、删除、改名、改权限、开数据库、运行命令的写法。
+// 能写盘的只有 store.js，而且它只写 App 自己数据文件夹里的 advisor/，碰不到备份库。
+
+const ADVISOR = path.join(SRC, 'advisor');
+const WRITE = new RegExp('\\b(?:' + [
+  'writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'rename', 'renameSync', 'unlink', 'unlinkSync', 'rm', 'rmSync',
+  'rmdir', 'rmdirSync', 'mkdir', 'mkdirSync', 'mkdtemp', 'mkdtempSync', 'copyFile', 'copyFileSync', 'cp', 'cpSync',
+  'createWriteStream', 'truncate', 'truncateSync', 'ftruncate', 'ftruncateSync', 'chmod', 'chmodSync', 'chown', 'chownSync',
+  'utimes', 'utimesSync', 'lutimes', 'symlink', 'symlinkSync', 'link', 'linkSync', 'writeSync', 'writev', 'writevSync',
+  'trashItem', 'DatabaseSync',
+].join('|') + ')\\s*\\(');
+const OPEN_FOR_WRITE = /\bopen(?:Sync)?\s*\([^)]*,\s*['"`](?:[wa]|r\+)/;
+const RUN = /require\(\s*['"](?:node:)?(?:child_process|electron|cluster|sqlite)['"]\s*\)|node:sqlite/;
+
+test('数字资产顾问：读备份的代码里没有任何写盘、删除、运行命令的写法', () => {
+  const files = [...walk(ADVISOR).filter(f => path.basename(f) !== 'store.js'), path.join(SRC, 'webnormalize.js')];
+  assert.ok(files.length >= 9, '顾问的文件都扫到了');
+  const bad = [];
+  for (const f of files) {
+    const rel = path.relative(SRC, f).split(path.sep).join('/');
+    fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+      if (WRITE.test(line) || OPEN_FOR_WRITE.test(line) || RUN.test(line)) bad.push(`${rel}:${i + 1}  ${line.trim()}`);
+    });
+  }
+  assert.deepEqual(bad, [], '顾问读备份的代码里出现了会改动文件的写法：\n' + bad.join('\n'));
+});
+
+test('数字资产顾问：只用内核里只读的那几个函数', () => {
+  const lib = fs.readFileSync(path.join(ADVISOR, 'library.js'), 'utf8');
+  assert.deepEqual([...lib.matchAll(/^.*require\([^)]*kernel[^)]*\).*$/gm)].map(m => m[0].trim()),
+    ["const K = require('../kernel/core');", "const CX = require('../kernel/codex');"]);
+  assert.doesNotMatch(lib, /\b(?:K|CX)\s*\[/, '不许用 K[...] 这种写法绕过检查');
+  // 每一个都看过：只读文件、不写盘（CX.threads 用只读方式打开数据库）
+  const READ_ONLY = ['K.activity', 'K.backupFolders', 'K.collect', 'K.deletedTimes', 'K.transcriptFiles', 'CX.threads'];
+  const used = [...new Set([...lib.matchAll(/\b(?:K|CX)\.(\w+)/g)].map(m => m[0]))].sort();
+  for (const u of used) assert.ok(READ_ONLY.includes(u), `library.js 用了 ${u}：先确认它只读，再加进白名单`);
+  for (const f of walk(ADVISOR)) {
+    if (path.basename(f) === 'library.js') continue;
+    assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /require\([^)]*kernel/, `${path.basename(f)} 不应该直接用内核`);
+  }
+});
+
+test('数字资产顾问：能写盘的 store.js 只写 App 数据文件夹里的 advisor/', () => {
+  const store = fs.readFileSync(path.join(ADVISOR, 'store.js'), 'utf8');
+  assert.doesNotMatch(store, /dataDir|getDataDir|kernel|require\(['"]\.\.?\/(?!store)/, 'store.js 不知道备份库在哪');
+  const index = fs.readFileSync(path.join(ADVISOR, 'index.js'), 'utf8');
+  assert.match(index, /createStore\(\{ root: dir,/);
+  const main = fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
+  assert.match(main, /dir: path\.join\(app\.getPath\('userData'\), 'advisor'\)/);
+});

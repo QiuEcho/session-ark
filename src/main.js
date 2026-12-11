@@ -5,7 +5,7 @@
 //   ARK_USERDATA   App 自己的设置和缓存放在哪（默认是系统给 App 的数据文件夹）
 //   ARK_SANDBOX    一个假的「电脑」文件夹：里面的 Library/Application Support、.claude、备份库都是假的
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme, net, safeStorage } = require('electron');
 const { Worker } = require('worker_threads');
 const fs = require('fs');
 const os = require('os');
@@ -373,6 +373,32 @@ ipcMain.handle('ark:chooseDataDir', wrap(async e => {
   savePrefs();
   return prefs.dataDir;
 }));
+// ---------- 数字资产顾问 ----------
+// 只读备份库，给项目和成长上的建议。顾问自己的设置、加密后的 API Key、对话只存在 App 数据文件夹的 advisor/ 里，
+// 不进备份库，也不跟着局域网同步。第一次用到时才加载（里面有官方 SDK，不拖慢 App 启动）。
+let advisor = null;
+function getAdvisor() {
+  if (!advisor) {
+    advisor = require('./advisor').createAdvisor({
+      dir: path.join(app.getPath('userData'), 'advisor'),
+      getDataDir: () => prefs.dataDir,
+      sandbox: !!SANDBOX,
+      crypt: { available: () => safeStorage.isEncryptionAvailable(), encrypt: s => safeStorage.encryptString(s), decrypt: b => safeStorage.decryptString(b) },
+      fetch: (url, init) => net.fetch(url, init), // 跟系统代理走
+      send: ev => lanSend('ark:advisor', ev), // 只推给本机的 App 窗口（lanSend 就是给所有窗口发消息），不走网络
+    });
+  }
+  return advisor;
+}
+ipcMain.handle('ark:advisorState', wrap(async () => getAdvisor().state()));
+ipcMain.handle('ark:advisorSave', wrap(async (e, patch) => getAdvisor().save(patch && typeof patch === 'object' ? patch : {})));
+ipcMain.handle('ark:advisorTest', wrap(async (e, o) => getAdvisor().test(o && typeof o === 'object' ? o : {})));
+ipcMain.handle('ark:advisorModels', wrap(async (e, o) => getAdvisor().models(o && typeof o === 'object' ? o : {})));
+ipcMain.handle('ark:advisorOpen', wrap(async (e, id) => getAdvisor().open(String(id || ''))));
+ipcMain.handle('ark:advisorSend', wrap(async (e, m) => getAdvisor().chat(m && typeof m === 'object' ? m : {})));
+ipcMain.handle('ark:advisorStop', wrap(async (e, id) => getAdvisor().stop(id ? String(id) : '')));
+ipcMain.handle('ark:advisorProjects', wrap(async () => getAdvisor().projects()));
+
 ipcMain.handle('ark:setPref', wrap(async (e, k, v) => {
   if (!['sfx', 'particles', 'bootAnim'].includes(k)) throw new Error('不能改这个设置');
   prefs[k] = !!v; savePrefs(); return prefs;
@@ -479,4 +505,4 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { if (lan) lan.stop().catch(() => {}); });
+app.on('will-quit', () => { if (lan) lan.stop().catch(() => {}); if (advisor) advisor.dispose(); });
