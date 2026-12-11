@@ -1,0 +1,56 @@
+{
+  "name": "session-ark",
+  "productName": "会话方舟",
+  "version": "1.2.3",
+  "description": "Claude、Codex 会话备份与多台电脑同步（含局域网），ChatGPT、Claude 分享链接导出",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist:mac": "electron-builder --mac --arm64 --x64 && node build/tidy-dist.js",
+    "dist:win": "electron-builder --win --x64 && node build/tidy-dist.js"
+  },
+  "build": {
+    "appId": "local.session-ark",
+    "productName": "会话方舟",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": [
+        "dmg"
+      ],
+      "icon": "build/icon.icns",
+      "identity": null,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "会话方舟要在同一个网络里找到你的另一台电脑，把两台的 Claude、Codex 备份同步起来。"
+      }
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-${version}-安装版.${ext}"
+    },
+    "afterPack": "build/after-pack.js",
+    "portable": {
+      "artifactName": "${productName}-${version}-免安装版.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^39.8.10",
+    "electron-builder": "^26.18.0"
+  }
+}

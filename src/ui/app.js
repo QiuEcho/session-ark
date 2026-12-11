@@ -1,0 +1,1246 @@
+"use strict";
+/* ============================================================
+   会话方舟 · 正式版界面
+   所有数据都来自 window.ark（preload.js），背后是 src/kernel 的备份内核。
+   ============================================================ */
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const ARK=window.ark;
+const pad=n=>String(n).padStart(2,'0');
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function ago(msSince){if(!(msSince>=0))return'—';const m=Math.round(msSince/6e4);if(m<1)return'刚刚';if(m<60)return m+' 分钟前';const h=Math.round(m/60);if(h<24)return h+' 小时前';const d=Math.round(h/24);if(d<60)return d+' 天前';return Math.round(d/30)+' 个月前';}
+const parseTime=s=>s?new Date(s.replace(' ','T')).getTime():0;
+function fmtStamp(ms){if(!ms)return'—';const d=new Date(ms);return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;}
+function bytes(n){n=n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return {v:n,u:u[i],dec:i<2?0:i===2?1:2,s:(i<2?n.toFixed(0):n.toFixed(i===2?1:2))+' '+u[i]};}
+function parseSize(s){const m=/([\d.]+)\s*(B|KB|MB|GB)/.exec(s||'');if(!m)return 0;return +m[1]*({B:1/1048576,KB:1/1024,MB:1,GB:1024}[m[2]]);} // → MB
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const hexA=(hex,a)=>{const n=parseInt(hex.slice(1),16);return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`};
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const ease=k=>k<.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2;
+const easeOut=k=>1-Math.pow(1-k,3);
+const basename=p=>String(p||'').split(/[\\/]/).filter(Boolean).pop()||'';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const IS_MAC=ARK&&ARK.platform==='darwin';
+
+/** 调用主进程；出错时抛出带 code 的错误。 */
+async function call(name,...a){
+  if(!ARK)throw Object.assign(new Error('请在会话方舟 App 里打开这个界面。'),{code:'NO_APP'});
+  const r=await ARK[name](...a);
+  if(!r||!r.ok)throw Object.assign(new Error((r&&r.error&&r.error.message)||'未知错误'),{code:r&&r.error&&r.error.code});
+  return r.data;
+}
+
+/* ============================================================
+   状态：账号编号（α β γ…）和颜色
+   ============================================================ */
+const GREEK=['α','β','γ','δ','ε','ζ','η','θ','ι','κ'];
+const TAGS=['ALPHA','BETA','GAMMA','DELTA','EPSILON','ZETA','ETA','THETA','IOTA','KAPPA'];
+const COLORS=['#3ce8ff','#a46bff','#35ffb4','#ffbf4a','#ff4fb0','#7d8bff','#5cffd6','#ff8a5c','#c8ff5c','#ff5ce1'];
+let ST=null;          // ark.state() 的结果
+let ACC=[];           // 统一后的账号列表
+let ACCMAP=new Map(); // "App/账号/组织" → 账号
+let CURACC=null;      // 当前账号
+let SYNCED=false;
+
+function buildAccounts(){
+  const m=new Map();
+  const key=(app,scope)=>app+'/'+scope;
+  for(const a of ST.live.accounts){m.set(key(a.app,a.scope),{app:a.app,scope:a.scope,live:a,backupN:0,lastMs:a.lastActivityMs,current:a.current});}
+  for(const f of ST.status.folders){const k=key(f.app,f.scope);const x=m.get(k)||{app:f.app,scope:f.scope,live:null,backupN:0,lastMs:0,current:false};x.backupN=f.sessions;m.set(k,x);}
+  // 备份里每个账号最后一次活动的时间
+  for(const r of ST.status.sessions)for(const k of r.accounts){const x=m.get(k);if(x&&r.lastActivityMs>x.lastMs&&!x.live)x.lastMs=r.lastActivityMs;}
+  // 只在本机出现、0 条会话、也不是当前账号的空文件夹不显示
+  const list=[...m.values()].filter(a=>a.current||a.backupN||(a.live&&a.live.sessions));
+  list.sort((a,b)=>(a.current-b.current)||(a.lastMs-b.lastMs));
+  list.forEach((a,i)=>{const j=i%GREEK.length;a.k=GREEK[j];a.tag=TAGS[j];a.color=COLORS[j];a.key=key(a.app,a.scope);
+    a.short=a.scope.split('/')[0].slice(0,8);a.mode=a.app==='Claude'?'':a.app==='Claude-3p'?'第三方模式':a.app;
+    a.name=a.current?'当前账号':'账号 '+a.k;a.n=a.live?a.live.sessions:a.backupN;});
+  ACC=list;ACCMAP=new Map(list.map(a=>[a.key,a]));CURACC=list.find(a=>a.current)||null;
+}
+const accOf=k=>ACCMAP.get(k);
+/** Claude 和 Codex 的备份/还原记录合在一起，新的在前。 */
+function allHistory(){
+  const cx=ST&&ST.codex&&ST.codex.history||[];
+  return [...ST.status.history,...cx].sort((a,b)=>parseTime(b.time)-parseTime(a.time));
+}
+const vaultBytes=()=>ST.status.totalBytes+(ST.codex&&ST.codex.backup?ST.codex.backup.bytes:0);
+
+/* ============================================================
+   缩放：按 1600×848 设计，等比缩放到窗口
+   ============================================================ */
+const LW=1600, LH=848; let SCALE=1;
+function fit(){
+  const top=52, vw=innerWidth, vh=innerHeight-top;
+  SCALE=Math.min(vw/LW, vh/LH);
+  const st=$('#stage');
+  st.style.width=(vw/SCALE)+'px'; st.style.height=(vh/SCALE)+'px';
+  st.style.transform=`scale(${SCALE})`;
+  BG.resize();
+}
+function fitCanvas(o){
+  const cv=o.cv, w=cv.clientWidth, h=cv.clientHeight;
+  if(!w||!h) return false;
+  const k=SCALE*(window.devicePixelRatio||1);
+  const W=Math.round(w*k), H=Math.round(h*k);
+  if(cv.width!==W||cv.height!==H||o.w!==w||o.h!==h){cv.width=W;cv.height=H;o.w=w;o.h=h;o.layout&&o.layout();}
+  o.ctx.setTransform(k,0,0,k,0,0);
+  return true;
+}
+const SPRC=new Map();
+function sprite(color,r=16){
+  if(SPRC.has(color+r))return SPRC.get(color+r);
+  const c=document.createElement('canvas');c.width=c.height=r*2;
+  const g=c.getContext('2d'),gr=g.createRadialGradient(r,r,0,r,r,r);
+  gr.addColorStop(0,'#ffffff');gr.addColorStop(.16,color);gr.addColorStop(.42,hexA(color,.32));gr.addColorStop(1,hexA(color,0));
+  g.fillStyle=gr;g.fillRect(0,0,r*2,r*2);SPRC.set(color+r,c);return c;
+}
+const SPR={c:sprite('#3ce8ff'),v:sprite('#a46bff'),g:sprite('#35ffb4'),w:sprite('#e8fbff'),a:sprite('#ffbf4a'),p:sprite('#ff4fb0')};
+const FONT=getComputedStyle(document.body).fontFamily;
+const MONO='SF Mono, Menlo, Consolas, monospace';
+
+/* ============================================================
+   音效（WebAudio 合成，不加载任何文件）
+   ============================================================ */
+const SFX={ctx:null,on:true,
+  init(){try{if(!this.ctx)this.ctx=new (window.AudioContext||window.webkitAudioContext)();if(this.ctx.state==='suspended')this.ctx.resume();}catch(e){}},
+  tone(f,d,type='sine',v=.04,f2=0,delay=0){if(!this.on||!this.ctx)return;const c=this.ctx,t=c.currentTime+delay,o=c.createOscillator(),g=c.createGain();
+    o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v,t+.008);g.gain.exponentialRampToValueAtTime(.0001,t+d);
+    o.connect(g).connect(c.destination);o.start(t);o.stop(t+d+.02);},
+  noise(d=.5,v=.05,from=400,to=3000){if(!this.on||!this.ctx)return;const c=this.ctx,t=c.currentTime,len=c.sampleRate*d,b=c.createBuffer(1,len,c.sampleRate),a=b.getChannelData(0);
+    for(let i=0;i<len;i++)a[i]=Math.random()*2-1;const s=c.createBufferSource();s.buffer=b;const f=c.createBiquadFilter();f.type='bandpass';f.Q.value=2.5;
+    f.frequency.setValueAtTime(from,t);f.frequency.exponentialRampToValueAtTime(to,t+d);const g=c.createGain();g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v,t+d*.3);g.gain.exponentialRampToValueAtTime(.0001,t+d);
+    s.connect(f).connect(g).connect(c.destination);s.start(t);},
+  tick(){this.tone(2200,.04,'square',.012)},
+  blip(){this.tone(1320,.09,'sine',.035,1760)},
+  ok(){this.tone(880,.18,'sine',.05);this.tone(1320,.28,'sine',.045,0,.09);this.tone(1760,.4,'triangle',.03,0,.18)},
+  warn(){this.tone(440,.16,'triangle',.05);this.tone(330,.26,'triangle',.045,0,.12)},
+  whoosh(){this.noise(.7,.06,300,4200)},
+  engage(){this.tone(110,.7,'sawtooth',.03,440);this.noise(.9,.05,200,2400)},
+  data(){this.tone(2600+Math.random()*900,.025,'square',.006)},
+};
+addEventListener('pointerdown',()=>SFX.init(),{capture:true});
+addEventListener('keydown',()=>SFX.init(),{capture:true});
+function setSfx(on,save=true){SFX.on=on;$('#sfxBtn').classList.toggle('on',on);$('#sfxBtn').textContent=on?'♪ 音效 开':'♪ 音效 关';$('#sfxSw').classList.toggle('on',on);if(save)call('setPref','sfx',on).catch(()=>{});}
+$('#sfxBtn').onclick=()=>setSfx(!SFX.on);
+$('#sfxSw').onclick=()=>setSfx(!SFX.on);
+
+/* ============================================================
+   系统提示 / 对话框
+   ============================================================ */
+function toast(title,msg,type='info',ms=4200){
+  const el=document.createElement('div');el.className='toast '+type;
+  const ic={info:'i',ok:'✓',warn:'!'}[type];
+  el.innerHTML=`<div class="ti">${ic}</div><div><b>${esc(title)}</b><span>${esc(msg)}</span></div><i class="tl" style="animation-duration:${ms}ms"></i>`;
+  const box=$('#toasts');box.prepend(el);
+  while(box.children.length>4)box.lastChild.remove();
+  type==='ok'?SFX.ok():type==='warn'?SFX.warn():SFX.blip();
+  setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),420)},ms);
+}
+/** 对话框：buttons=[{label,primary,value}]；返回被点的 value（Esc = null）。 */
+let MODAL=null;
+function modal(title,sub,html,buttons){
+  return new Promise(res=>{
+    $('#mT').textContent=title;$('#mS').textContent=sub||'';$('#mB').innerHTML=html;
+    $('#mA').innerHTML=buttons.map((b,i)=>`<button class="btn${b.primary?' primary':''}" data-i="${i}">${esc(b.label)}</button>`).join('');
+    $('#modal').classList.add('on');SFX.blip();
+    const done=v=>{$('#modal').classList.remove('on');MODAL=null;res(v);};
+    MODAL={close:()=>done(null),set:(h)=>{$('#mB').innerHTML=h;},buttons:b=>{$('#mA').innerHTML=b.map((x,i)=>`<button class="btn${x.primary?' primary':''}" data-i="${i}">${esc(x.label)}</button>`).join('');bind(b);}};
+    const bind=bs=>$$('#mA button').forEach(el=>el.onclick=()=>done(bs[+el.dataset.i].value));
+    bind(buttons);
+  });
+}
+/** 等 Claude 完全退出。返回 true = 已退出，false = 用户取消。 */
+async function waitClaudeQuit(what){
+  if(!(await call('claudeRunning')))return true;
+  const quitKey=IS_MAC?'⌘Q':'在右下角托盘图标上右键「退出」';
+  let cancelled=false;
+  const p=modal('请先退出 Claude','WAITING',
+    `<p>${esc(what)}之前，需要先<b>完全退出 Claude 桌面 App</b>（${quitKey}）。</p>
+     <p>Claude 运行时会在退出那一刻用它内存里的列表覆盖文件，现在写入会白做。</p>
+     <div class="wait"><i class="spin"></i>正在等待 Claude 退出，退出后自动继续…</div>`,
+    [{label:'取消',value:'cancel'}]).then(v=>{cancelled=true;return v;});
+  while(!cancelled){await sleep(1200);if(cancelled)break;if(!(await call('claudeRunning'))){MODAL&&MODAL.close();await sleep(400);return true;}}
+  await p;return false;
+}
+
+/* ============================================================
+   背景粒子网络
+   ============================================================ */
+const BG={cv:$('#bg'),on:true,pts:[],
+  resize(){const d=window.devicePixelRatio||1;this.w=innerWidth;this.h=innerHeight;this.cv.width=this.w*d;this.cv.height=this.h*d;this.ctx=this.cv.getContext('2d');this.ctx.setTransform(d,0,0,d,0,0);
+    if(!this.pts.length){const r=mulberry32(3);for(let i=0;i<110;i++)this.pts.push({x:r()*this.w,y:r()*this.h,vx:(r()-.5)*.18,vy:(r()-.5)*.18,z:.3+r()*.7});}},
+  frame(){const c=this.ctx;if(!c)return;c.clearRect(0,0,this.w,this.h);if(!this.on)return;
+    const p=this.pts;for(const a of p){a.x+=a.vx*a.z;a.y+=a.vy*a.z;if(a.x<0)a.x+=this.w;if(a.x>this.w)a.x-=this.w;if(a.y<0)a.y+=this.h;if(a.y>this.h)a.y-=this.h;}
+    c.lineWidth=.6;
+    for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){const dx=p[i].x-p[j].x,dy=p[i].y-p[j].y,d=dx*dx+dy*dy;if(d<15000){c.strokeStyle=`rgba(60,232,255,${(1-d/15000)*.09})`;c.beginPath();c.moveTo(p[i].x,p[i].y);c.lineTo(p[j].x,p[j].y);c.stroke();}}
+    for(const a of p){c.fillStyle=`rgba(140,225,255,${.18+a.z*.35})`;c.beginPath();c.arc(a.x,a.y,a.z*1.3,0,7);c.fill();}
+  }};
+function setBg(on,save=true){BG.on=on;$('#bgSw').classList.toggle('on',on);if(save)call('setPref','particles',on).catch(()=>{});}
+$('#bgSw').onclick=()=>setBg(!BG.on);
+let BOOT_ANIM=true;
+$('#bootSw').onclick=()=>{BOOT_ANIM=!BOOT_ANIM;$('#bootSw').classList.toggle('on',BOOT_ANIM);SFX.tick();call('setPref','bootAnim',BOOT_ANIM).catch(()=>{});};
+
+/* ============================================================
+   数字滚动 / 迷你折线
+   ============================================================ */
+function countUp(el,to,dur=1400,dec=0){const s=performance.now();
+  (function f(n){const k=clamp((n-s)/dur),v=to*easeOut(k);el.textContent=dec?v.toFixed(dec):Math.round(v).toLocaleString('en-US');if(k<1)requestAnimationFrame(f)})(s);}
+function spark(svg,vals,seed){
+  let pts;
+  if(vals&&vals.length>=2){const mx=Math.max(...vals),mn=Math.min(...vals),n=vals.length;pts=vals.map((v,i)=>[i/(n-1)*112,40-(.1+.82*(mx===mn?.5:(v-mn)/(mx-mn)))*36]);}
+  else{const r=mulberry32(seed),n=18;pts=[];let v=.5;for(let i=0;i<n;i++){v=clamp(v+(r()-.42)*.18,.3,.7);pts.push([i/(n-1)*112,40-v*36]);}}
+  const n=pts.length,d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
+  svg.setAttribute('viewBox','0 0 112 40');
+  svg.innerHTML=`<defs><linearGradient id="sp${seed}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3ce8ff" stop-opacity=".35"/><stop offset="1" stop-color="#3ce8ff" stop-opacity="0"/></linearGradient></defs>
+  <path d="${d} L112 40 L0 40 Z" fill="url(#sp${seed})"/><path d="${d}" fill="none" stroke="#3ce8ff" stroke-width="1.4" style="filter:drop-shadow(0 0 3px #3ce8ff)"/>
+  <circle cx="${pts[n-1][0]}" cy="${pts[n-1][1]}" r="2.4" fill="#fff"/>`;}
+
+/* ============================================================
+   导航
+   ============================================================ */
+let CUR='overview';
+const VIEWS={};
+function go(v){
+  if(!$('#v-'+v))return;
+  if(v!==CUR){SFX.tick();SFX.whoosh();}
+  $$('#nav a').forEach(a=>a.classList.toggle('on',a.dataset.v===v));
+  $$('.view').forEach(s=>s.classList.remove('on'));
+  const el=$('#v-'+v);void el.offsetWidth;el.classList.add('on');
+  CUR=v;VIEWS[v]&&VIEWS[v].enter&&VIEWS[v].enter();
+}
+$$('#nav a').forEach(a=>a.onclick=()=>go(a.dataset.v));
+$$('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
+
+/* ============================================================
+   载入 / 刷新状态
+   ============================================================ */
+async function refresh(){
+  ST=await call('state');
+  buildAccounts();
+  SYNCED=!!(ST.sync&&ST.sync.nothingToDo);
+  renderChrome();
+  if(VIEWS[CUR]&&VIEWS[CUR].enter&&CUR!=='sync')VIEWS[CUR].enter();
+  return ST;
+}
+function renderChrome(){
+  const s=ST.status,sz=bytes(vaultBytes()),cxb=ST.codex&&ST.codex.backup;
+  $('#pillVault').innerHTML=s.sessions.length||s.history.length||cxb?`<i class="dot pulse"></i>备份库 <b>已连接</b> · ${sz.s}`:`<i class="dot amber"></i>备份库 <b>尚未备份</b>`;
+  if(CURACC){
+    const st=ST.sync?(SYNCED?'已同步':'待同步'):'';
+    $('#pillAcc').innerHTML=`<i class="dot${SYNCED||!ST.sync?'':' amber'}"></i>当前账号 <b>${CURACC.k} · ${CURACC.tag}</b>${st?' · '+st:''}`;
+  }else $('#pillAcc').innerHTML=`<i class="dot amber"></i>当前账号 <b>未检测到</b>`;
+  const b=$('#syncBadge');
+  if(ST.sync){b.style.display='';b.textContent=SYNCED?'已同步':'待同步';b.classList.toggle('ok',SYNCED);}else b.style.display='none';
+  const cr=cxRelay(),cb=$('#cxBadge');
+  if(cr.badge){cb.style.display='';cb.textContent=cr.badge;cb.classList.toggle('ok',cr.cls==='ok');}else cb.style.display='none';
+  if(CUR==='codex')renderCodex();
+  $('#sideSize').textContent=sz.s;
+  $('#sideBar').style.width=Math.min(100,8+Math.log10(1+s.totalBytes/1048576)*28)+'%';
+  $('#sideN').textContent=s.sessions.length+' 条';
+  $('#sideInteg').textContent=s.sessions.length?Math.round(s.withTranscript/s.sessions.length*100)+'%':'—';
+  const lb=s.history.find(e=>e.kind==='backup');
+  $('#sideLast').textContent=lb?ago(Date.now()-parseTime(lb.time)):'从未';
+  $('#devName').textContent=ST.device.name;
+  $('#devOs').textContent=(ST.device.os+' · '+ST.device.arch).toUpperCase();
+  $('#verS').textContent='SESSION ARK v'+ST.version+(ST.sandbox?' · 沙盒':'');
+  $('#bootVer').textContent='SESSION ARK · v'+ST.version;
+  $('#stL').innerHTML=s.sessions.length?`<i class="dot pulse"></i>备份库已连接`:`<i class="dot amber"></i>还没有备份`;
+  const tk=[];
+  tk.push(`<em>●</em> 备份库 · ${s.sessions.length} 条会话 · ${sz.s}`);
+  if(lb)tk.push(`<em>●</em> 最近一次备份 ${ago(Date.now()-parseTime(lb.time))}`);
+  if(ST.sync&&!SYNCED)tk.push(`<em>●</em> 当前账号有 ${ST.sync.newRecords+ST.sync.updatedRecords} 条会话可以同步`);
+  if(cxb)tk.push(`<em>●</em> Codex · ${cxb.visible} 条会话 · 来自 ${esc(cxb.machine.name)} · ${ago(Date.now()-parseTime(cxb.time))}`);
+  if(ST.vault.claudeMd)tk.push('<em>●</em> 全局规则 CLAUDE.md 已纳入备份');
+  tk.push(`<em>●</em> Claude 聊天保留期 ${ST.retention.days} 天${ST.retention.isDefault?'（默认）':''}`);
+  tk.push('<em>●</em> 恢复前原文件自动存档 · 可随时撤销');
+  $('#ticker').innerHTML=tk.map(x=>`<span>${x}</span>`).join('');
+  // 设置页
+  $('#dataDir').innerHTML=`<bdi dir="ltr">${esc(ST.prefs.dataDir)}</bdi>`;$('#dataDir').title=ST.prefs.dataDir;
+  $('#keepV').textContent=ST.retention.days+' 天'+(ST.retention.isDefault?'（默认）':'');
+  $('#howV').textContent=ST.live.current?`${ST.live.current.app} · ${ST.live.current.scope.split('/')[0].slice(0,8)}`:'未检测到';
+  $('#howS').textContent=ST.live.current?'判断依据：'+ST.live.current.how:'这台电脑上还没有登录过 Claude，或者还没在「Code」栏开过会话';
+  $('#verV').textContent='v'+ST.version;
+}
+
+/* ============================================================
+   01 总览
+   ============================================================ */
+const MAP={cv:$('#cv-map'),ctx:$('#cv-map').getContext('2d')};
+MAP.layout=function(){};
+function mapNodes(w,h){
+  const others=ACC.filter(a=>!a.current).slice(-6),n=others.length,N=[];
+  others.forEach((a,i)=>{const f=n===1?.18:i/(n-1);const x=w*(.15+.7*f),y=h*(.25+Math.abs(f-.5)*.1)-(n>2?Math.sin(f*Math.PI)*h*.05:0);N.push({a,x,y});});
+  if(CURACC)N.push({a:CURACC,x:w*.5,y:h*.83});
+  return N;
+}
+function drawMap(t){
+  if(!fitCanvas(MAP))return;const c=MAP.ctx,w=MAP.w,h=MAP.h;c.clearRect(0,0,w,h);
+  const cx=w*.5,cy=h*.5;
+  c.lineWidth=1;
+  for(const r of [70,130,190,250,310]){c.strokeStyle='rgba(80,200,255,.07)';c.beginPath();c.arc(cx,cy,r,0,7);c.stroke();}
+  for(let i=0;i<12;i++){const a=i/12*Math.PI*2;c.strokeStyle='rgba(80,200,255,.045)';c.beginPath();c.moveTo(cx+Math.cos(a)*60,cy+Math.sin(a)*60);c.lineTo(cx+Math.cos(a)*330,cy+Math.sin(a)*330);c.stroke();}
+  const sa=t*.6;const gr=c.createConicGradient?c.createConicGradient(sa,cx,cy):null;
+  if(gr){gr.addColorStop(0,'rgba(60,232,255,.2)');gr.addColorStop(.004,'rgba(60,232,255,0)');gr.addColorStop(.86,'rgba(60,232,255,0)');gr.addColorStop(1,'rgba(60,232,255,.2)');
+    c.fillStyle=gr;c.beginPath();c.arc(cx,cy,310,0,7);c.fill();
+    c.strokeStyle='rgba(60,232,255,.45)';c.lineWidth=1;c.beginPath();c.moveTo(cx,cy);c.lineTo(cx+Math.cos(sa)*310,cy+Math.sin(sa)*310);c.stroke();}
+  if(!ST)return;
+  const N=mapNodes(w,h);
+  N.forEach((nd,i)=>{
+    const a=nd.a,cur=a.current,pending=cur&&ST.sync&&!SYNCED,inVault=a.backupN>0;
+    c.strokeStyle=hexA(pending?'#ffbf4a':a.color,inVault||cur?.28:.12);c.lineWidth=1.2;if(pending||!inVault)c.setLineDash([5,7]);
+    c.beginPath();c.moveTo(nd.x,nd.y);c.lineTo(cx,cy);c.stroke();c.setLineDash([]);
+    if(!pending&&(inVault||cur)){const spr=sprite(a.color);for(let k=0;k<5;k++){let f=((t*.35+k/5+i*.13)%1);if(cur)f=1-f;
+      const x=nd.x+(cx-nd.x)*f,y=nd.y+(cy-nd.y)*f;c.globalCompositeOperation='lighter';c.drawImage(spr,x-7,y-7,14,14);c.globalCompositeOperation='source-over';}}
+  });
+  c.save();c.translate(cx,cy);
+  const pr=1+Math.sin(t*2)*.04;
+  const g2=c.createRadialGradient(0,0,0,0,0,70);g2.addColorStop(0,'rgba(60,232,255,.45)');g2.addColorStop(.5,'rgba(61,125,255,.12)');g2.addColorStop(1,'rgba(61,125,255,0)');
+  c.fillStyle=g2;c.beginPath();c.arc(0,0,70*pr,0,7);c.fill();
+  c.strokeStyle='rgba(60,232,255,.85)';c.lineWidth=1.5;c.beginPath();c.arc(0,0,34,0,7);c.stroke();
+  c.rotate(t*.5);c.strokeStyle='rgba(60,232,255,.55)';c.setLineDash([3,6]);c.beginPath();c.arc(0,0,48,0,7);c.stroke();
+  c.rotate(-t*1.1);c.strokeStyle='rgba(164,107,255,.7)';c.lineWidth=2;c.setLineDash([60,30,8,30]);c.beginPath();c.arc(0,0,58,0,7);c.stroke();c.setLineDash([]);
+  c.restore();
+  c.fillStyle='#e8fbff';c.font='600 15px '+FONT;c.textAlign='center';c.fillText('备份库',cx,cy-2);
+  c.fillStyle='#3ce8ff';c.font='500 10px '+MONO;c.fillText('VAULT · '+ST.status.sessions.length,cx,cy+14);
+  N.forEach((nd,i)=>{
+    const a=nd.a,col=a.color,x=nd.x,y=nd.y,spr=sprite(col);
+    c.save();c.translate(x,y);
+    const gg=c.createRadialGradient(0,0,0,0,0,46);gg.addColorStop(0,hexA(col,.42));gg.addColorStop(1,hexA(col,0));c.fillStyle=gg;c.beginPath();c.arc(0,0,46,0,7);c.fill();
+    c.strokeStyle=col;c.lineWidth=1.6;c.beginPath();c.arc(0,0,22,0,7);c.stroke();
+    c.rotate(t*(i%2?-.7:.7));c.strokeStyle=hexA(col,.6);c.lineWidth=1;
+    for(let k=0;k<24;k++){const an=k/24*Math.PI*2,r1=29,r2=k%6?32:36;c.beginPath();c.moveTo(Math.cos(an)*r1,Math.sin(an)*r1);c.lineTo(Math.cos(an)*r2,Math.sin(an)*r2);c.stroke();}
+    c.restore();
+    const dots=Math.min(30,Math.max(1,Math.ceil(a.n/4)));
+    c.globalCompositeOperation='lighter';
+    for(let k=0;k<dots;k++){const an=k/dots*Math.PI*2+t*(.35+i*.08),r=44+(k%3)*5;c.drawImage(spr,x+Math.cos(an)*r-5,y+Math.sin(an)*r*.85-5,10,10);}
+    c.globalCompositeOperation='source-over';
+    c.fillStyle=col;c.font='600 18px '+MONO;c.textAlign='center';c.fillText(a.k,x,y+6);
+    const right=x>cx+10,lx=right?x-72:x+72,ly=a.current?y-8:y-14;
+    c.textAlign=right?'right':'left';c.fillStyle='#e8fbff';c.font='600 14px '+FONT;c.fillText((a.current?a.name+'  '+a.k:a.name)+(a.mode?' · '+a.mode:''),lx,ly);
+    c.fillStyle=hexA(col,.9);c.font='500 10px '+MONO;c.fillText(a.tag+' · '+a.short+' · '+a.n+' SESSIONS',lx,ly+18);
+    c.fillStyle='#7d98ad';c.font='11px '+FONT;
+    let line;
+    if(a.current)line=!ST.sync?'当前登录':SYNCED?`已同步 · 本账号 ${a.n} 条会话`:`等待同步 · 可新增 ${ST.sync.newRecords} 条`;
+    else line=a.backupN?`已备份 ${a.backupN} 条 · 最后活动 ${ago(Date.now()-a.lastMs)}`:'尚未备份';
+    c.fillText(line,lx,ly+35);
+  });
+  if(!N.length){c.fillStyle='#7d98ad';c.font='13px '+FONT;c.textAlign='center';c.fillText('还没有发现 Claude 的会话数据',cx,cy+110);}
+}
+function renderRecent(){
+  const ev=allHistory().slice(0,6);
+  const items=[];
+  if(ST.sync&&!SYNCED&&CURACC)items.push(['#ffbf4a',`当前账号 ${CURACC.k} 等待同步`,`可新增 ${ST.sync.newRecords} 条、更新 ${ST.sync.updatedRecords} 条会话`,0]);
+  const cr=cxRelay();
+  if(cr.k==='pending'||cr.k==='both')items.push(['#ffbf4a','Codex 可以同步',`备份里有 ${ST.codex.sync.toHere} 条会话这台没有或更新`,0]);
+  for(const e of ev){const t=Date.now()-parseTime(e.time);
+    if(e.app==='codex'){
+      if(e.kind==='backup')items.push(['#a46bff','Codex 备份完成',`${e.machine} · 更新 ${e.files} 个文件 · ${e.size} · ${e.sessions} 条会话`,t]);
+      else items.push([e.undone?'#7d98ad':'#a46bff',(e.undone?'已撤销 · ':'')+'Codex 同步到 '+e.machine,`换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边`,t]);
+      continue;}
+    if(e.kind==='backup')items.push(['#3ce8ff','备份完成',`新增/更新 ${e.files} 个文件 · ${e.size} · 共 ${e.sessions} 条会话`,t]);
+    else items.push([e.undone?'#7d98ad':'#35ffb4',(e.undone?'已撤销 · ':'')+'恢复到 '+accLabel(e.target),`新建 ${e.added} 个文件 · 替换 ${e.replaced} 个`,t]);}
+  $('#recent').innerHTML=items.slice(0,5).map(([c,b,s,t])=>`<div class="ritem"><i style="color:${c}"></i><div><b>${esc(b)}</b><span>${esc(s)}</span></div><time>${ago(t)}</time></div>`).join('')
+    ||'<div class="empty">还没有任何记录。<br>点右上角「一键同步」开始第一次备份。</div>';
+}
+function accLabel(target){const a=accOf(target);return a?(a.current?'当前账号 '+a.k:'账号 '+a.k):String(target||'').split('/').slice(1,2).map(x=>x.slice(0,8)).join('');}
+function setIntegrity(){
+  const s=ST.status,v=ST.vault,n=s.sessions.length,pct=n?Math.round(s.withTranscript/n*100):0;
+  const arc=$('#integArc');arc.style.transition='none';arc.style.strokeDashoffset=339.3;void arc.getBBox();
+  requestAnimationFrame(()=>{arc.style.transition='stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)';arc.style.strokeDashoffset=339.3*(1-pct/100);});
+  countUp($('#integNum'),pct,1600);
+  const row=(ok,a,b)=>`<div><i style="${ok?'':'border-color:rgba(255,191,74,.6);color:var(--amber)'}">${ok?'✓':'!'}</i>${a}<b>${b}</b></div>`;
+  $('#integChk').innerHTML=row(n>0,'会话列表',`${n} 条`)+row(s.withTranscript===n&&n>0,'聊天正文',`${s.withTranscript} / ${n} · ${bytes(v.transcriptBytes).s}`)
+    +row(true,'项目记忆',`${v.memoryFiles} 个`)+row(true,'文件快照',`${v.fileHistoryFiles.toLocaleString('en-US')} 个`)+row(v.claudeMd,'全局规则',v.claudeMd?'CLAUDE.md':'未发现');
+}
+VIEWS.overview={enter(){
+  if(!ST)return;
+  const s=ST.status,v=ST.vault,nAcc=ACC.length,tx=bytes(v.transcriptBytes);
+  countUp($('#stAcc'),nAcc,1500);
+  $('#stAccD').innerHTML=ACC.length?ACC.map(a=>`<span style="color:${a.color}">${a.k}</span>`).join(' · ')+(CURACC?` · <em>当前 ${CURACC.k}</em>`:''):'还没有账号';
+  countUp($('#stSess'),s.sessions.length,1500);
+  const month=s.sessions.filter(r=>Date.now()-r.createdMs<30*864e5).length;
+  $('#stSessD').innerHTML=`近 30 天新建 <em>+${month}</em>`;
+  countUp($('#stTx'),tx.v,1500,tx.dec);$('#stTxU').textContent=tx.u;
+  $('#stTxD').innerHTML=`${v.transcripts} 份聊天正文 · <em>${s.sessions.length&&s.withTranscript===s.sessions.length?'完整':s.withTranscript+' / '+s.sessions.length}</em>`;
+  countUp($('#stCur'),CURACC?CURACC.n:0,1500);
+  $('#stCurD').innerHTML=CURACC?(ST.sync?(SYNCED?'<em>已同步</em>':`可同步 <em>+${ST.sync.newRecords}</em>`):'')+' · '+CURACC.k+' '+CURACC.short:'未检测到 Claude';
+  // 迷你折线：最近的备份里会话数的变化
+  const bk=s.history.filter(e=>e.kind==='backup').slice(0,18).reverse();
+  spark($('[data-spark="1"]'),null,11);
+  spark($('[data-spark="2"]'),bk.map(e=>e.sessions),22);
+  spark($('[data-spark="3"]'),bk.map(e=>parseSize(e.size)),33);
+  spark($('[data-spark="4"]'),null,44);
+  setIntegrity();renderRecent();
+},frame:drawMap};
+
+$('#btnBackup').onclick=async()=>{
+  const b=$('#btnBackup');if(b.disabled)return;b.disabled=true;b.textContent='备份中…';SFX.engage();
+  const off=ARK?ARK.onProgress(p=>{if(p.op==='backup'&&p.phase==='copy'){PROG.n++;PROG.b+=p.bytes;b.textContent=`备份中 · ${PROG.n} 个文件`;}}):()=>{};
+  const PROG={n:0,b:0};
+  try{const r=await call('backup');await refresh();toast('备份完成',`新增/更新 ${r.files} 个文件（${bytes(r.bytes).s}），备份里共 ${r.sessions} 条会话`,'ok',5200);
+    if(r.ahead)toast('备份里有更新的版本',`${r.ahead} 个文件比这台电脑上的还新（来自别的电脑），保留了备份里的。要在这台电脑上接着用，请做一次同步。`,'warn',7000);}
+  catch(e){toast('备份没有完成',e.message,'warn',7000);}
+  finally{off();b.disabled=false;b.textContent='⤓ 立即备份';}
+};
+
+/* ============================================================
+   02 一键同步：会话合并引擎
+   时间线（秒）：0 扫描 · 2.3 比对去重 · 5.2 安全存档（在这里等用户确认、等 Claude 退出、真正写入）· 6.4 写入 · 9.6 完成
+   ============================================================ */
+const SY={cv:$('#cv-sync'),ctx:$('#cv-sync').getContext('2d'),parts:[],run:false,done:false,prep:false,hold:false,
+  t0:0,T:0,logI:0,stepI:-1,clock0:0,log:[],model:null,res:null,C:[],srcs:[]};
+const SY_END=9.6, SY_HOLD=5.2;
+const SY_STEPS=[0,2.3,5.2,6.4,SY_END];
+const MAXP=240;
+function phyllo(i,n,R){const r=R*Math.sqrt((i+.5)/Math.max(1,n)),a=i*2.39996;return [Math.cos(a)*r,Math.sin(a)*r];}
+function buildSync(model){
+  // 来源账号（最多 4 个圈，多的并进最后一个）
+  let srcs=model.sources.map(s=>({...s,acc:accOf(s.app+'/'+s.scope)}));
+  if(srcs.length>4){const rest=srcs.slice(3);srcs=srcs.slice(0,3);srcs.push({names:[...new Set(rest.flatMap(s=>s.names))],acc:null,rest:rest.length});}
+  srcs.forEach((s,i)=>{s.k=s.acc?s.acc.k:'+';s.tag=s.acc?s.acc.tag:'OTHERS';s.color=s.acc?s.acc.color:'#7d8bff';s.name=s.acc?s.acc.name:`其他 ${s.rest} 个账号`;s.spr=sprite(s.color);});
+  const surv=new Set([...model.newNames,...model.updatedNames]);
+  const total=srcs.reduce((n,s)=>n+s.names.length,0);
+  const f=total>MAXP?MAXP/total:1;
+  const r=mulberry32(42),P=[],chosen=new Map();
+  srcs.forEach((s,si)=>{const step=1/f;let acc=0;s.vis=[];
+    s.names.forEach((nm,ni)=>{acc+=1;if(acc<step&&ni)return;acc-=step;
+      const own=surv.has(nm)&&!chosen.has(nm);if(own)chosen.set(nm,true);
+      const p={acc:si,i:s.vis.length,nm,surv:own,r1:r(),r2:r(),r3:r()};s.vis.push(p);P.push(p);});});
+  const survivors=P.filter(p=>p.surv);
+  survivors.forEach((p,m)=>p.m=m);
+  // 重复的跟在同一会话的幸存者后面进核心，并在那里消失
+  const sIdx=new Map(survivors.map(p=>[p.nm,p]));
+  let dm=survivors.length;
+  for(const p of P){p.u1=1+p.r2*.45;
+    if(p.surv)p.d1=2.35+p.r1*1.5;
+    else{const tw=sIdx.get(p.nm);p.m=tw?tw.m:dm++;p.d1=tw?Math.max(2.35,tw.d1+tw.u1+.2+p.r1*.25-p.u1):2.35+p.r1*1.5;}
+    p.arr=p.d1+p.u1;}
+  const coreN=Math.max(1,dm);
+  for(const p of P){p.d2=6.45+(p.m/coreN)*2.0+p.r3*.12;p.u2=.85;}
+  // 目标账号原有的会话
+  const gN=Math.min(model.target.names.length,Math.round(MAXP*.5));
+  for(let i=0;i<gN;i++)P.push({acc:-1,i,m:-1,surv:true,gamma0:true,d1:1e9,arr:1e9,d2:1e9,u2:1,r1:.5,r2:.5,r3:.5,gi:i});
+  SY.parts=P;SY.srcs=srcs;SY.coreN=coreN;SY.gN=gN;SY.survN=survivors.length;
+  SY.copies=total;SY.dups=Math.max(0,total-surv.size);
+  SY.layout&&SY.w&&SY.layout();
+}
+SY.layout=function(){const w=SY.w,h=SY.h,m=Math.min(w,h),n=SY.srcs.length||1;
+  const mx=Math.max(1,...SY.srcs.map(s=>s.names.length));
+  SY.C=SY.srcs.map((s,i)=>({x:w*.13,y:n===1?h*.5:h*(.2+.6*i/(n-1)),R:m*(n>2?.055:.07)+m*(n>2?.04:.05)*Math.sqrt(s.names.length/mx)}));
+  SY.core={x:w*.5,y:h*.5,R:m*.2};SY.G={x:w*.86,y:h*.5,R:m*.12};
+  const gTot=SY.gN+SY.survN;
+  for(const p of SY.parts){
+    if(p.acc>=0)p.ho=phyllo(p.i,SY.srcs[p.acc].vis.length,SY.C[p.acc].R);
+    p.co=p.m>=0?phyllo(p.m,SY.coreN,SY.core.R*.82):[0,0];
+    p.go=phyllo(p.gamma0?p.gi:SY.gN+(p.m||0),Math.max(1,gTot),SY.G.R);
+  }};
+const rot=([x,y],a)=>[x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a)];
+function bez(a,b,c,k){const u=1-k;return [u*u*a[0]+2*u*k*b[0]+k*k*c[0],u*u*a[1]+2*u*k*b[1]+k*k*c[1]];}
+function ctrlPt(a,b,r){const mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2,dx=b[0]-a[0],dy=b[1]-a[1];const off=(r-.5)*.9;return [mx-dy*off,my+dx*off];}
+function syPos(p,T,t){
+  if(p.gamma0){const g=rot(p.go,t*.1);return {x:SY.G.x+g[0],y:SY.G.y+g[1],a:1};}
+  const C=SY.C[p.acc],ho=rot(p.ho,t*.12*(p.acc%2?1:-1)),H=[C.x+ho[0],C.y+ho[1]];
+  if(T<p.d1)return {x:H[0],y:H[1],a:1,home:true};
+  const co=rot(p.co,T*.35),CT=[SY.core.x+co[0],SY.core.y+co[1]];
+  if(T<p.arr){const k=ease((T-p.d1)/p.u1),q=bez(H,ctrlPt(H,CT,p.r2),CT,k);return {x:q[0],y:q[1],a:1,mv:true};}
+  if(!p.surv||SY.noWrite){return {x:CT[0],y:CT[1],a:p.surv?clamp(1-(T-6.4)/.6):clamp(1-(T-p.arr)/.35),flash:p.surv?undefined:T-p.arr};}
+  const go=rot(p.go,t*.1),GT=[SY.G.x+go[0],SY.G.y+go[1]];
+  if(T<p.d2)return {x:CT[0],y:CT[1],a:1};
+  if(T<p.d2+p.u2){const k=ease((T-p.d2)/p.u2),q=bez(CT,ctrlPt(CT,GT,p.r3*.6+.2),GT,k);return {x:q[0],y:q[1],a:1,mv:true};}
+  return {x:GT[0],y:GT[1],a:1,inG:true};
+}
+function ring(c,x,y,r,col,lw=1.2,dash){c.strokeStyle=col;c.lineWidth=lw;if(dash)c.setLineDash(dash);c.beginPath();c.arc(x,y,r,0,7);c.stroke();c.setLineDash([]);}
+function syElapsed(){return (performance.now()-SY.clock0)/1000;}
+function drawSync(t){
+  if(!fitCanvas(SY))return;const c=SY.ctx,w=SY.w,h=SY.h;c.clearRect(0,0,w,h);
+  if(SY.run&&!SY.prep&&!SY.hold){SY.T=(performance.now()-SY.t0)/1000;}
+  const T=SY.prep?0:SY.done?99:SY.run?SY.T:0;
+  if(SY.run){const e=syElapsed();$('#syClock').textContent=`${pad(Math.floor(e/60))}:${pad(Math.floor(e%60))}.${Math.floor(e*10)%10}`;}
+  if(SY.run&&!SY.prep){
+    while(SY.logI<SY.log.length&&T>=SY.log[SY.logI][0]){syLog(SY.log[SY.logI][1],SY.log[SY.logI][2]);SY.logI++;}
+    let si=0;for(let i=0;i<SY_STEPS.length;i++)if(T>=SY_STEPS[i])si=i;if(si!==SY.stepI){SY.stepI=si;syStep(si);}
+    if(!SY.hold&&!SY.passed&&T>=SY_HOLD){SY.hold=true;SY.holdAt=performance.now();syGate();}
+    if(T>=SY_END){SY.run=false;SY.done=true;syFinish();}
+  }
+  c.strokeStyle='rgba(80,200,255,.05)';c.lineWidth=1;for(let x=0;x<w;x+=40){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}for(let y=0;y<h;y+=40){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
+  // 准备阶段（备份进行中）：来回扫描
+  if(SY.prep){const k=(t*.6)%1,sx=w*k;const sg=c.createLinearGradient(sx-140,0,sx,0);sg.addColorStop(0,'rgba(60,232,255,0)');sg.addColorStop(1,'rgba(60,232,255,.25)');c.fillStyle=sg;c.fillRect(sx-140,0,140,h);
+    c.strokeStyle='rgba(60,232,255,.9)';c.lineWidth=1.5;c.beginPath();c.moveTo(sx,0);c.lineTo(sx,h);c.stroke();
+    c.textAlign='center';c.fillStyle='#3ce8ff';c.font='600 12px '+MONO;c.fillText('BACKING UP · 正在备份本机所有账号',w/2,h/2-8);
+    c.fillStyle='#7d98ad';c.font='12px '+FONT;c.fillText(SY.prepText||'',w/2,h/2+14);return;}
+  if(!SY.model){ // 还没开始：只画核心和当前账号
+    const K={x:w*.5,y:h*.5,R:Math.min(w,h)*.2};c.save();c.translate(K.x,K.y);c.rotate(t*.4);ring(c,0,0,K.R+18,'rgba(60,232,255,.35)',1.2,[3,7]);c.rotate(-t*.9);ring(c,0,0,K.R+28,'rgba(164,107,255,.3)',1.6,[50,26,6,26]);c.restore();
+    return;}
+  const font=FONT;
+  let inG=0,dedup=0;
+  for(const p of SY.parts){if(p.gamma0)continue;if(!p.surv&&T>p.arr)dedup++;if(p.surv&&!SY.noWrite&&T>=p.d2+p.u2)inG++;}
+  SY.C.forEach((C,i)=>{const s=SY.srcs[i],col=s.color;ring(c,C.x,C.y,C.R+14,hexA(col,.5),1.2);ring(c,C.x,C.y,C.R+22,hexA(col,.25),1,[2,6]);
+    c.fillStyle=col;c.font='600 13px '+MONO;c.textAlign='left';c.fillText(s.k+'  '+s.tag,C.x+C.R+30,C.y-6);
+    c.fillStyle='#e8fbff';c.font='600 13px '+font;c.fillText(s.name+' · '+s.names.length+' 条',C.x+C.R+30,C.y+12);
+    c.fillStyle='#7d98ad';c.font='10.5px '+font;c.fillText(T>5.2?'原数据 · 只读未改动':'来源账号',C.x+C.R+30,C.y+28);});
+  if(!SY.srcs.length){c.fillStyle='#7d98ad';c.font='12px '+font;c.textAlign='left';c.fillText('备份里没有其他账号的会话',w*.05,h*.5);}
+  const G=SY.G,gcol='#35ffb4',tgt=CURACC;
+  const realNew=SY.model.summary.newRecords,prog=SY.survN?inG/SY.survN:0;
+  const gn=SY.model.target.names.length+Math.round((SY.done&&!SY.noWrite?1:prog)*realNew);
+  const gp=SY.done?1+Math.sin(t*3)*.03:1;
+  ring(c,G.x,G.y,(G.R+16)*gp,hexA(gcol,.6),1.5);ring(c,G.x,G.y,G.R+26,hexA(gcol,.25),1,[3,7]);
+  c.textAlign='center';c.fillStyle=gcol;c.font='600 13px '+MONO;c.fillText((tgt?tgt.k+'  '+tgt.tag:'TARGET')+' · 当前账号',G.x,G.y-G.R-38);
+  c.fillStyle='#e8fbff';c.font='500 30px '+MONO;c.fillText(gn,G.x,G.y+G.R+62);
+  c.fillStyle='#7d98ad';c.font='11px '+font;c.fillText('条会话',G.x,G.y+G.R+80);
+  const K=SY.core;c.save();c.translate(K.x,K.y);
+  const kg=c.createRadialGradient(0,0,0,0,0,K.R+40);kg.addColorStop(0,`rgba(60,232,255,${T>2.3&&T<9?.22:.1})`);kg.addColorStop(1,'rgba(60,232,255,0)');c.fillStyle=kg;c.beginPath();c.arc(0,0,K.R+40,0,7);c.fill();
+  c.rotate(t*.4);ring(c,0,0,K.R+18,'rgba(60,232,255,.55)',1.2,[3,7]);c.rotate(-t*.9);ring(c,0,0,K.R+28,'rgba(164,107,255,.5)',1.6,[50,26,6,26]);c.restore();
+  c.textAlign='center';c.fillStyle='#3ce8ff';c.font='600 11px '+MONO;c.fillText('MERGE CORE',K.x,K.y-K.R-40);
+  if(T>2.3){const shown=Math.round(SY.dups*clamp(dedup/Math.max(1,SY.parts.filter(p=>!p.surv&&!p.gamma0).length)));c.fillStyle='#a46bff';c.font='500 12px '+MONO;c.fillText('去重 '+(T>5?SY.dups:shown)+' / '+SY.dups,K.x,K.y+K.R+48);}
+  if(SY.run&&T<2.3){const sx=w*(T/2.2);const sg=c.createLinearGradient(sx-120,0,sx,0);sg.addColorStop(0,'rgba(60,232,255,0)');sg.addColorStop(1,'rgba(60,232,255,.28)');c.fillStyle=sg;c.fillRect(sx-120,0,120,h);
+    c.strokeStyle='rgba(60,232,255,.9)';c.lineWidth=1.5;c.beginPath();c.moveTo(sx,0);c.lineTo(sx,h);c.stroke();}
+  if(T>2.2&&T<6){const al=clamp((T-2.2)/.4)*clamp((6-T)/.5);SY.C.forEach((C,i)=>{c.strokeStyle=hexA(SY.srcs[i].color,.35*al);c.lineWidth=1;c.setLineDash([4,6]);c.lineDashOffset=-t*30;c.beginPath();c.moveTo(C.x,C.y);c.quadraticCurveTo((C.x+K.x)/2,C.y,K.x,K.y);c.stroke();c.setLineDash([]);});}
+  if(T>6.2&&!SY.noWrite){const al=SY.done?.35:clamp((T-6.2)/.4);const lg=c.createLinearGradient(K.x,0,G.x,0);lg.addColorStop(0,hexA('#3ce8ff',.6*al));lg.addColorStop(1,hexA('#35ffb4',.6*al));
+    c.strokeStyle=lg;c.lineWidth=2;c.beginPath();c.moveTo(K.x,K.y);c.lineTo(G.x,G.y);c.stroke();}
+  c.globalCompositeOperation='lighter';
+  if(T>2.3)for(const p of SY.parts){if(p.acc<0)continue;const C=SY.C[p.acc],ho=rot(p.ho,t*.12*(p.acc%2?1:-1));c.globalAlpha=.22;c.drawImage(SY.srcs[p.acc].spr,C.x+ho[0]-4,C.y+ho[1]-4,8,8);}
+  c.globalAlpha=1;
+  for(const p of SY.parts){
+    const q=syPos(p,T,t);if(q.a<=0&&!(q.flash<.5))continue;
+    let spr=p.acc>=0?SY.srcs[p.acc].spr:SPR.g;if(q.inG||(T>p.d2&&p.surv&&!p.gamma0&&!SY.noWrite))spr=SPR.g;
+    let s=8;if(SY.run&&T<2.3&&q.home){const sx=w*(T/2.2);if(q.x<sx){s=11;spr=SPR.w;}}
+    if(q.mv){for(let k=1;k<=3;k++){const qq=syPos(p,T-k*.035,t-k*.035);c.globalAlpha=.35/k;c.drawImage(spr,qq.x-s/2,qq.y-s/2,s,s);}c.globalAlpha=1;s=11;}
+    if(q.a>0){c.globalAlpha=q.a;c.drawImage(spr,q.x-s/2,q.y-s/2,s,s);c.globalAlpha=1;}
+    if(q.flash!==undefined&&q.flash<.45){const k=q.flash/.45;c.globalAlpha=1-k;c.strokeStyle='#ffffff';c.lineWidth=1.5;c.beginPath();c.arc(q.x,q.y,3+k*14,0,7);c.stroke();c.drawImage(SPR.w,q.x-10,q.y-10,20,20);c.globalAlpha=1;}
+  }
+  c.globalCompositeOperation='source-over';
+  if(T>5.15&&(T<6.8||SY.hold)){const k=SY.hold?.5+Math.sin(t*3)*.08:clamp((T-5.15)/1.4);c.globalAlpha=SY.hold?.9:Math.sin(k*Math.PI);c.strokeStyle='#ffbf4a';c.lineWidth=2;
+    c.beginPath();for(let i=0;i<=6;i++){const a=i/6*Math.PI*2+Math.PI/6,r=K.R+30+k*30;i?c.lineTo(K.x+Math.cos(a)*r,K.y+Math.sin(a)*r):c.moveTo(K.x+Math.cos(a)*r,K.y+Math.sin(a)*r);}c.stroke();
+    c.fillStyle='#ffbf4a';c.font='600 12px '+MONO;c.textAlign='center';c.fillText(SY.hold?'SAFE · 等待确认':'SAFE · 原文件已存档',K.x,K.y-K.R-62);c.globalAlpha=1;}
+  if(SY.done){for(let i=0;i<3;i++){const k=((t*.6+i/3)%1);c.globalAlpha=(1-k)*.6;ring(c,G.x,G.y,G.R+16+k*60,gcol,1.5);}c.globalAlpha=1;}
+}
+function syLog(tag,msg){
+  const box=$('#syLog');if($('.idle',box))box.innerHTML='';
+  const e=syElapsed();
+  const ln=document.createElement('div');ln.className='ln';
+  ln.innerHTML=`<span class="ts">${pad(Math.floor(e/60))+':'+pad(Math.floor(e%60))+'.'+Math.floor(e*10)%10}</span><span class="tg ${tag}">${tag}</span><span class="msg"></span>`;
+  box.appendChild(ln);while(box.children.length>16)box.firstChild.remove();box.scrollTop=box.scrollHeight;
+  const m=$('.msg',ln);let i=0;const iv=setInterval(()=>{m.textContent=msg.slice(0,++i);if(i%2===0)SFX.data();if(i>=msg.length)clearInterval(iv);},14);
+}
+function syStep(si){$$('#syStep .step').forEach((s,i)=>{s.classList.toggle('ok',i<si||(si===4&&i===4));s.classList.toggle('on',i===si&&si<4);s.querySelector('i').textContent=(i<si||(si===4))?'✓':i+1;});}
+function syScript(model){
+  const sm=model.summary,L=[],t=CURACC;
+  L.push([0,'INIT',`载入备份库 · ${SY.srcs.length+1} 个账号`]);
+  SY.srcs.slice(0,3).forEach((s,i)=>L.push([.45+i*.45,'SCAN',`${s.name} · ${s.names.length} 条会话`]));
+  L.push([1.6,'SCAN',`当前账号 ${t?t.k:''} · ${model.target.names.length} 条会话`]);
+  L.push([1.95,'SCAN',`正文关联 ${ST.status.withTranscript}/${ST.status.sessions.length} ✓`]);
+  L.push([2.4,'DIFF',`比对 ${SY.copies+model.target.names.length} 条记录`]);
+  L.push([3.7,'DIFF',SY.dups?`${SY.dups} 条重复 → 留最新版`:'没有重复的会话']);
+  L.push([4.75,'DIFF',`新建 ${sm.newRecords} · 更新 ${sm.updatedRecords} · 已是最新 ${sm.upToDate}`]);
+  if(sm.skippedDeleted)L.push([4.95,'SKIP',`${sm.skippedDeleted} 条你删过、之后没再聊过 → 不恢复（备份里还在）`]);
+  L.push([5.25,'SAFE','原账号只读 · 不写入']);
+  return L;
+}
+async function syStart(){
+  if(SY.run||!ST)return;
+  if(!CURACC){toast('没有找到当前账号','请先打开 Claude 登录，并在「Code」栏开一个会话，再来同步。','warn',6000);return;}
+  SFX.engage();
+  Object.assign(SY,{run:true,prep:true,done:false,hold:false,passed:false,noWrite:false,model:null,res:null,parts:[],srcs:[],C:[],logI:0,stepI:-1,clock0:performance.now(),prepText:'准备中…'});
+  $('#engage').classList.add('hide');$('#syRes').classList.add('hide');
+  $('#syLog').innerHTML='';$('#rNew').textContent='0';$('#rDup').textContent='0';$('#rRep').textContent='0';$('#rLine').textContent='—';
+  $('#syStage .live').textContent='RUNNING';syStep(0);
+  syLog('BACKUP','先备份本机所有账号 …');
+  const prog={n:0,b:0},off=ARK.onProgress(p=>{if(p.op==='backup'&&p.phase==='copy'){prog.n++;prog.b+=p.bytes;SY.prepText=`已复制 ${prog.n} 个文件 · ${bytes(prog.b).s}`;}});
+  try{
+    const b=await call('backup');off();
+    syLog('BACKUP',`备份完成 · 新增/更新 ${b.files} 个文件（${bytes(b.bytes).s}）`);
+    if(b.ahead)syLog('WAIT',`${b.ahead} 个文件备份里的更新（来自别的电脑），已保留`);
+    await refresh();
+    const model=await call('syncModel');
+    SY.model=model;buildSync(model);SY.log=syScript(model);
+    SY.noWrite=model.summary.nothingToDo;
+    $('#syRoute').innerHTML=`来源 <b>${SY.srcs.map(s=>s.k).join(' · ')||'—'}</b> → 目标 <b>${CURACC.k} 当前账号</b>`;
+    SY.prep=false;SY.t0=performance.now();SY.T=0;
+    setTimeout(()=>toast('开始同步',`正在比对 ${SY.srcs.length+1} 个账号的会话`,'info',3000),200);
+  }catch(e){off();syFail(e);}
+}
+/** 走到「安全存档」时：确认 → 等 Claude 退出 → 真正写入 → 动画继续。 */
+async function syGate(){
+  const sm=SY.model.summary,resume=()=>{SY.t0+=performance.now()-SY.holdAt;SY.hold=false;SY.passed=true;};
+  if(sm.nothingToDo){SY.noWrite=true;SY.log.push([5.85,'SAFE','无需写入任何文件'],[6.5,'DONE','当前账号已经是最新的']);resume();return;}
+  let html=`<p>会话会写进<b>当前账号 ${CURACC.k}</b>（${esc(CURACC.mode||'Claude')} · ${esc(CURACC.short)}）。以前的账号只读，不会改动。</p>
+    <div class="big"><div><b style="color:var(--cyan)">${sm.newRecords}</b><small>新建会话</small></div><div><b style="color:var(--violet)">${sm.updatedRecords}</b><small>更新会话</small></div><div><b>${sm.addFiles+sm.updateFiles}</b><small>聊天正文等文件</small></div></div>`;
+  if(sm.updatedRecords||sm.updateFiles)html+=`<p>被更新的 ${sm.updatedRecords+sm.updateFiles} 个文件，原来的版本会先存进恢复记录，随时可以在「安全中心」撤销。</p>`;
+  if(sm.noTranscript)html+=`<div class="note">${sm.noTranscript} 条会话没有聊天正文（备份之前就被 Claude 清理了），点开会是空的。</div>`;
+  if(sm.lostCwd.length)html+=`<div class="note">这台电脑上没有下面这些项目文件夹，对应的会话可能打不开（换了电脑或用户名时常见，把项目拷过来就好）：<ul>${sm.lostCwd.slice(0,6).map(c=>`<li>${esc(c)}</li>`).join('')}${sm.lostCwd.length>6?`<li>…共 ${sm.lostCwd.length} 个</li>`:''}</ul></div>`;
+  if(sm.split)html+=`<div class="note">${sm.split} 份聊天正文在这台电脑和备份里各有新内容（同一会话在两处分别聊过），保留这台电脑上的。</div>`;
+  syLog('WAIT','等待确认写入 …');
+  const v=await modal('确认写入当前账号','CONFIRM',html,[{label:'取消',value:'no'},{label:'确认写入',primary:true,value:'yes'}]);
+  if(v!=='yes'){syCancel('已取消，没有写入任何文件');return;}
+  if(!(await waitClaudeQuit('写入'))){syCancel('已取消，没有写入任何文件');return;}
+  syLog('SAFE',sm.updatedRecords||sm.updateFiles?'替换前原文件先存档':'只新建，不替换任何文件');
+  try{
+    const r=await call('restore');SY.res=r;
+    SY.log.push([6.5,'WRITE',`写入当前账号 ${CURACC.k} …`],[8.45,'WRITE',`新建 ${r.added} 个文件 · 替换 ${r.replaced} 个`],[9.0,'VERIFY','写入清单已保存']);
+    resume();
+  }catch(e){syFail(e);}
+}
+function syCancel(msg){SY.run=false;SY.hold=false;syLog('SKIP',msg);$('#syStage .live').textContent='READY';$('#engage').classList.remove('hide');$$('#syStep .step').forEach((s,i)=>{s.className='step';s.querySelector('i').textContent=i+1;});}
+function syFail(e){SY.run=false;SY.prep=false;SY.hold=false;syLog('ERROR',e.message);$('#syStage .live').textContent='ERROR';$('#engage').classList.remove('hide');
+  toast(e.code==='EMPTY_ACCOUNT'?'新账号还没有会话':'同步没有完成',e.message,'warn',8000);}
+async function syFinish(){
+  $('#syStage .live').textContent='DONE';syStep(4);
+  const sm=SY.model.summary,e=syElapsed();
+  syLog('DONE',`同步完成 · 用时 ${e.toFixed(1)} s`);
+  await refresh().catch(()=>{});
+  const tot=CURACC?CURACC.n:0;
+  $('#syRes').classList.remove('hide');countUp($('#rNew'),SY.noWrite?0:sm.newRecords,900);countUp($('#rDup'),SY.dups,900);$('#rRep').textContent=SY.noWrite?0:sm.updatedRecords;
+  $('#rLine').innerHTML=`当前账号 ${CURACC?CURACC.k:''} 现有 <b>${tot}</b> 条会话`;
+  if(SY.noWrite)toast('已经是最新的','备份已更新；当前账号不缺任何会话','ok',5200);
+  else toast('同步完成',`当前账号新建 ${sm.newRecords} 条、更新 ${sm.updatedRecords} 条会话。请打开 Claude 查看左侧列表。`,'ok',7000);
+}
+$('#engage').onclick=syStart;
+function syReset(){if(SY.run)return;SY.done=false;SY.model=null;SY.parts=[];$('#engage').classList.remove('hide');
+  $('#syLog').innerHTML='<div class="ln idle">等待指令 … 点击「开始同步」<span class="cur"></span></div>';$('#syClock').textContent='00:00.0';
+  $$('#syStep .step').forEach((s,i)=>{s.className='step';s.querySelector('i').textContent=i+1;});$('#syStage .live').textContent='READY';
+  $('#syRes').classList.add('hide');$('#rNew').textContent='0';$('#rDup').textContent='0';$('#rRep').textContent='0';$('#rLine').textContent='—';}
+VIEWS.sync={frame:drawSync,primary:syStart,reset:syReset,enter(){
+  if(!SY.run&&!SY.done&&ST){const others=ACC.filter(a=>!a.current&&a.backupN);$('#syRoute').innerHTML=`来源 <b>${others.map(a=>a.k).join(' · ')||'—'}</b> → 目标 <b>${CURACC?CURACC.k+' 当前账号':'—'}</b>`;}
+}};
+
+/* ============================================================
+   05 局域网同步：从另一台电脑把最新备份拿过来（方向固定：另一台 → 这台）
+   ============================================================ */
+const MG={dir:-1};
+const L=[210,248],R=[1090,239];
+const CODES=[
+  '{"cliSessionId":"…","title":"…","lastActivityAt":…,"cwd":"…"}  {"cliSessionId":"…',
+  '0x7F3A 0x9C1E 0x4B2D 0xE8C7 0x04AB 0x5BE0 0x71D4 0x2C9F 0xA0E3 0x66B1 0x3D58 0xF20C 0x8E47 0x19AA',
+  'local_*.json ▸ *.jsonl ▸ memory/MEMORY.md ▸ CLAUDE.md ▸ file-history/ ▸',
+  '>> PACK  >> VERIFY  >> STREAM  >> WRITE ~/.claude/projects  >> OK',
+];
+function screenRows(x,y0,step,col,cls,seed){const r=mulberry32(seed);let s='';
+  for(let i=0;i<8;i++)s+=`<g class="${cls}" opacity="0"><rect x="${x}" y="${(y0+i*step).toFixed(1)}" width="5" height="5" rx="1" fill="${col}" opacity=".8"/><rect x="${x+10}" y="${(y0+1+i*step).toFixed(1)}" width="${(50+r()*80).toFixed(0)}" height="3.4" rx="1.7" fill="${col}" opacity=".45"/></g>`;
+  return s;}
+(function buildMg(){
+  let f='';for(let i=-14;i<=14;i++){const x=650+i*95;f+=`<line x1="${650+i*8}" y1="372" x2="${x}" y2="480"/>`;}
+  for(const y of [380,392,408,428,452,480])f+=`<line x1="0" y1="${y}" x2="1300" y2="${y}"/>`;
+  $('#floor').innerHTML=f;
+  $('#rowsL').innerHTML=screenRows(134,246,10.6,'#3ce8ff','full',9);
+  $('#rowsR').innerHTML=screenRows(1012,230,10.8,'#3ce8ff','full',11);
+  ['tpA','tpB','tpC','tpD'].forEach((id,i)=>$('#'+id).textContent=(CODES[i]+'   ').repeat(3));
+})();
+function arcD(c){const a=MG.dir>0?L:R,b=MG.dir>0?R:L;return `M${a[0]} ${a[1]} Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`;}
+function setArcs(){$('#arcA').setAttribute('d',arcD([650,-120]));$('#arcB').setAttribute('d',arcD([650,-190]));$('#arcC').setAttribute('d',arcD([650,-55]));}
+function mgRoles(){
+  const l=MG.dir>0,me=ST?ST.device.name:'本机',other=(typeof LN!=='undefined'&&LN.sel&&lnPeer(LN.sel)||{}).name||'另一台电脑';
+  $('#roleL').textContent=l?'SOURCE · 源设备':'TARGET · 这台';$('#roleL').setAttribute('fill',l?'#3ce8ff':'#a46bff');
+  $('#roleR').textContent=l?'TARGET · 目标设备':'SOURCE · 拿它的备份';$('#roleR').setAttribute('fill',l?'#a46bff':'#3ce8ff');
+  $('#nameL').textContent=me;$('#nameR').textContent=other;$('#selL').textContent=l?me:other;$('#selR').textContent=l?other:me;
+  $('#selRoleL').textContent=l?'SOURCE':'FROM';$('#selRoleR').textContent=l?'TARGET':'TO · 这台';
+  $$('#rowsL .full').forEach(g=>g.setAttribute('opacity',l?1:.25));$$('#rowsR .full').forEach(g=>g.setAttribute('opacity',l?.25:1));
+}
+function mgFrame(t){
+  [['tpA',0],['tpB',.4],['tpC',.75],['tpD',.2]].forEach(([id,ph],i)=>{const off=(((t*.02*(1+i*.15)+ph)%1.3)-.6)*100;$('#'+id).setAttribute('startOffset',off.toFixed(2)+'%');});
+  $('#arcDash').style.strokeDashoffset=(-t*20).toFixed(1);
+}
+function renderChan(){
+  if(!ST)return;const v=ST.vault,s=ST.status,tx=bytes(v.transcriptBytes);
+  const CH=[['聊天正文','#3ce8ff',tx.s],['会话列表','#a46bff',s.sessions.length+' 条'],['项目记忆','#35ffb4',v.memoryFiles+' 个'],['文件快照','#ffbf4a',v.fileHistoryFiles.toLocaleString('en-US')+' 个'],['全局规则','#ff4fb0',v.claudeMd?'1 个':'0 个']];
+  $('#chan').innerHTML=CH.map(c=>`<div class="panel ch"><div class="t" style="color:${c[1]}"><i></i><span style="color:var(--text)">${c[0]}</span><em>待传</em></div>
+    <div class="val"><b>${c[2]}</b></div><div class="bar"><i style="width:0;background:${c[1]}"></i></div></div>`).join('')
+    +`<div class="panel speed"><div class="k">传输速率 · THROUGHPUT</div><b>0<u>MB/s</u></b><div class="eta">等待另一台电脑</div></div>`;
+}
+setArcs();
+VIEWS.migrate={frame:mgFrame,enter(){mgRoles();renderChan();lnLoad().then(()=>{if(Date.now()-LN.scanAt>8000)lnScan(true);});}};
+
+/* ---------- 局域网：开关、配对、搜索、同步 ---------- */
+const LN={st:null,found:[],sel:null,scanning:false,scanAt:0,pulling:false,t0:0,pairWait:null};
+function lnPeer(id){
+  const p=(LN.st&&LN.st.peers||[]).find(x=>x.id===id),f=LN.found.find(x=>x.id===id);
+  if(!p&&!f)return null;
+  return {id,name:(f&&f.name)||(p&&p.name)||'另一台电脑',host:(f&&f.host)||(p&&p.host),port:(f&&f.port)||(p&&p.port),paired:!!p,online:!!f,lastSync:p&&p.lastSync};
+}
+async function lnLoad(){try{LN.st=await call('lanState');}catch(e){LN.st=null;}lnRender();}
+async function lnScan(quiet){
+  if(LN.scanning)return;LN.scanning=true;$('#lnScan').disabled=true;$('#lnScan').textContent='搜索中…';
+  try{
+    LN.found=await call('lanDiscover');LN.scanAt=Date.now();LN.st=await call('lanState');
+    if(!quiet&&!LN.found.length)toast('附近没找到','请确认另一台电脑打开了会话方舟，并打开了「允许其他电脑来同步」；两台要在同一个网络里','warn',7000);
+  }catch(e){if(!quiet)toast('搜索失败',e.message,'warn',6000);}
+  finally{LN.scanning=false;$('#lnScan').disabled=false;$('#lnScan').textContent='⟳ 搜索附近的电脑';lnRender();}
+}
+function lnRender(){
+  const st=LN.st;
+  if(!st){$('#lnPeers').innerHTML='<div class="ln-empty">读取中…</div>';return;}
+  $('#lnSw').classList.toggle('on',st.enabled&&st.running);
+  $('#lnDot').className='dot'+(st.running?' pulse':' amber');
+  $('#lnTag').textContent=st.serving?`「${st.serving.name}」正在从这台同步…`:st.running?'允许其他电脑来同步 · 已打开':'允许其他电脑来同步';
+  $('#lnMe').textContent=st.name;
+  $('#lnAddr').textContent=st.running?`${st.addresses.join('、')||'没有网络'} · 端口 ${st.port}`:'没有打开「允许其他电脑来同步」：别的电脑找不到这台';
+  const ids=[...new Set([...(st.peers||[]).map(p=>p.id),...LN.found.map(f=>f.id)])];
+  const list=ids.map(lnPeer).filter(Boolean).sort((a,b)=>(b.paired-a.paired)||(b.online-a.online));
+  if(LN.sel&&!lnPeer(LN.sel))LN.sel=null;
+  if(!LN.sel){const d=list.find(p=>p.paired&&p.online)||list.find(p=>p.paired);if(d)LN.sel=d.id;}
+  $('#lnPeers').innerHTML=list.map(p=>`<div class="ln-p${p.id===LN.sel?' sel':''}" data-id="${esc(p.id)}"><i class="dot${p.online?' on':''}"></i>
+    <div><b>${esc(p.name)}</b><small>${p.online?esc(p.host)+' · 在线':'现在没找到'} · ${p.paired?'已配对'+(p.lastSync?' · 上次同步 '+ago(Date.now()-p.lastSync):''):'还没配对'}</small></div>
+    ${p.paired?`<button class="btn sm" data-un="${esc(p.id)}" title="取消配对后，两台都不能再互相拿备份，要重新配对">取消配对</button>`:`<button class="btn sm" data-pair="${esc(p.id)}">配对</button>`}</div>`).join('')
+    ||'<div class="ln-empty">还没有配对过的电脑。<br>两台都打开会话方舟：一台打开右上角的开关、点「配对新电脑」；<br>另一台点「搜索附近的电脑」，选中它点「配对」，输入配对码。</div>';
+  $$('#lnPeers .ln-p').forEach(el=>el.onclick=ev=>{if(ev.target.closest('button'))return;LN.sel=el.dataset.id;SFX.tick();lnRender();});
+  $$('#lnPeers [data-pair]').forEach(b=>b.onclick=()=>lnPairWith(lnPeer(b.dataset.pair)));
+  $$('#lnPeers [data-un]').forEach(b=>b.onclick=()=>lnUnpair(lnPeer(b.dataset.un)));
+  const sel=LN.sel&&lnPeer(LN.sel);
+  const g=$('#mgGo');g.disabled=LN.pulling||!sel||!sel.paired;
+  g.textContent=LN.pulling?'同步中…':!sel?'先选一台电脑':!sel.paired?'先配对':`从「${sel.name}」同步过来`;
+  const nb=$('#lnBadge');if(st.serving){nb.style.display='';nb.textContent='发送中';}else nb.style.display='none';
+  mgRoles();
+}
+$('#lnSw').onclick=async()=>{
+  const on=!(LN.st&&LN.st.enabled&&LN.st.running);SFX.tick();
+  try{
+    LN.st=await call('lanEnable',on);lnRender();
+    if(on)toast('已打开','配对过的电脑现在可以来拿这台的备份。第一次打开时，系统可能会问是否允许「会话方舟」接受网络连接、查找本地网络上的设备，请点允许','ok',9000);
+  }catch(e){toast('没能打开',e.message,'warn',8000);await lnLoad();}
+};
+$('#lnPairBtn').onclick=async()=>{
+  let r;
+  try{r=await call('lanPairBegin');}catch(e){toast('没能开始配对',e.message,'warn',7000);return;}
+  await lnLoad();
+  const p=modal('配对新电脑','PAIRING',
+    `<p>在另一台电脑上打开会话方舟 → 局域网同步 → 搜索附近的电脑，选中「<b>${esc(LN.st.name)}</b>」点「配对」，输入下面的配对码：</p>
+     <div class="ln-code">${esc(r.code)}</div><p style="text-align:center;color:var(--dim)" id="lnLeft">10 分钟内有效 · 只能用一次</p>
+     <div class="note">配对以后，那台电脑可以随时来拿这台的备份（只要这台开着会话方舟、打开了开关）。不认识的电脑不要给它配对码。</div>`,
+    [{label:'取消',value:'cancel'}]);
+  const timer=setInterval(()=>{
+    const left=Math.max(0,r.expires-Date.now()),el=$('#lnLeft');
+    if(el)el.textContent=`还剩 ${Math.floor(left/60000)} 分 ${Math.floor(left/1000)%60} 秒 · 只能用一次`;
+    if(!left&&MODAL)MODAL.close();
+  },1000);
+  LN.pairWait=()=>{if(MODAL)MODAL.close();};
+  const v=await p;clearInterval(timer);LN.pairWait=null;
+  if(v==='cancel')call('lanPairCancel').catch(()=>{});
+  lnLoad();
+};
+async function lnPairWith(peer,manual=false){
+  if(!peer&&!manual)return;
+  const v=await modal('输入配对码','PAIR',
+    `${manual?`<p>另一台电脑的地址（在那台的局域网同步页能看到，比如 192.168.1.8 和端口 47817）：</p><input class="ln-in" id="lnHost" placeholder="192.168.1.8:47817" spellcheck="false">`:`<p>和「<b>${esc(peer.name)}</b>」配对。</p>`}
+     <p>在${manual?'那台电脑':'「'+esc(peer.name)+'」'}上点「配对新电脑」，把它显示的 8 位配对码输进来：</p>
+     <input class="ln-in" id="lnCode" placeholder="XXXX-XXXX" maxlength="12" autocomplete="off" spellcheck="false">`,
+    [{label:'取消',value:'no'},{label:'配对',primary:true,value:'yes'}]);
+  if(v!=='yes')return;
+  // 对话框关掉以后输入框还在（只是隐藏），值还能读到
+  const code=($('#lnCode')||{}).value||'';
+  let host=peer&&peer.host,port=peer&&peer.port;
+  if(manual){const m=/^\s*([0-9.]+|[A-Za-z0-9.-]+)\s*[:：]\s*(\d{2,5})\s*$/.exec(($('#lnHost')||{}).value||'');
+    if(!m){toast('地址不对','要写成「IP:端口」，比如 192.168.1.8:47817','warn',6000);return;}host=m[1];port=+m[2];}
+  if(!host||!port){toast('找不到它的地址','先点「搜索附近的电脑」','warn',6000);return;}
+  try{const r=await call('lanPair',host,port,code);toast('配对成功',`已和「${r.name}」配对。以后在这台点「从「${r.name}」同步过来」就行`,'ok',7000);LN.sel=r.id;}
+  catch(e){toast('没有配对',e.message,'warn',8000);}
+  await lnScan(true);
+}
+$('#lnScan').onclick=()=>lnScan(false);
+$('#lnManual').onclick=()=>lnPairWith(null,true);
+async function lnUnpair(peer){
+  if(!peer)return;
+  const v=await modal('取消配对','UNPAIR',`<p>取消和「<b>${esc(peer.name)}</b>」的配对？</p><p>取消以后两台都不能再互相拿备份，要用的话重新配对一次就行。备份库里已经拿到的东西不受影响。</p>`,
+    [{label:'不取消',value:'no'},{label:'取消配对',primary:true,value:'yes'}]);
+  if(v!=='yes')return;
+  try{LN.st=await call('lanUnpair',peer.id);if(LN.sel===peer.id)LN.sel=null;lnRender();}catch(e){toast('没有取消',e.message,'warn',6000);}
+}
+function lnSpeed(mbps,eta,label){
+  const sp=$('#chan .speed');if(!sp)return;
+  sp.querySelector('b').innerHTML=`${mbps.toFixed(1)}<u>MB/s</u>`;sp.querySelector('.eta').textContent=eta||label||'';
+}
+$('#mgGo').onclick=async()=>{
+  const peer=LN.sel&&lnPeer(LN.sel);if(!peer||!peer.paired||LN.pulling)return;
+  const v=await modal(`从「${peer.name}」同步过来`,'LAN SYNC',
+    `<p>「${esc(peer.name)}」会先给自己备份一次 Claude 和 Codex，然后把备份发过来，<b>合进这台的备份库</b>（两边的会话都留着，同一条取较新的）。</p>
+     <p>这一步只动这台的备份库，不动这台的 Claude、Codex。拿到以后再决定要不要同步进来。</p>
+     <div class="note">那台电脑要开着会话方舟、打开「允许其他电脑来同步」。第一次会把全部备份传过来，可能要几分钟；以后只传变了的部分。</div>`,
+    [{label:'取消',value:'no'},{label:'开始',primary:true,value:'yes'}]);
+  if(v!=='yes')return;
+  LN.pulling=true;LN.t0=Date.now();lnRender();SFX.whoosh();
+  $('#mgStatus').textContent='连接中 · CONNECTING';
+  try{
+    const r=await call('lanPull',peer.id);
+    LN.pulling=false;$('#mgStatus').textContent='完成 · DONE';lnSpeed(0,'完成');
+    await refresh();await lnLoad();
+    const cx=r.codex,cl=r.claude;
+    const act=await modal('拿到了','RECEIVED',
+      `<p>已经把「${esc(r.from)}」的备份合进这台的备份库。传了 <b>${r.downloaded}</b> 个文件（${bytes(r.bytes).s}），${r.cloned} 个没变的直接用本机的。</p>
+       <div class="big"><div><b>${cx?cx.added:0}</b>Codex 新会话</div><div><b>${cx?cx.updated:0}</b>Codex 更新</div><div><b>${cl?cl.files:0}</b>Claude 新/更新文件</div></div>
+       <p>下一步：把备份库合进这台电脑，就能接着聊了。</p>`,
+      [{label:'以后再说',value:'no'},{label:'Claude 一键同步',value:'claude'},{label:'Codex 同步到这台',primary:true,value:'codex'}]);
+    if(act==='codex'){go('codex');cxRestore();}
+    else if(act==='claude'){go('sync');VIEWS.sync.primary&&VIEWS.sync.primary();}
+  }catch(e){
+    LN.pulling=false;$('#mgStatus').textContent='没有完成 · FAILED';lnSpeed(0,'');lnRender();
+    toast('同步没有完成',e.message,'warn',10000);
+  }
+};
+if(ARK){
+  ARK.onProgress(p=>{
+    if(p.op!=='lan')return;
+    const st=$('#mgStatus');
+    if(p.phase==='connect')st.textContent=`连接「${p.peer}」· CONNECTING`;
+    else if(p.phase==='prepare'){st.textContent=`「${p.peer}」正在备份自己 · PREPARING`;lnSpeed(0,'等对方备份完');}
+    else if(p.phase==='transfer'){
+      const got=p.got||0,total=p.total||0,sec=Math.max(.5,(Date.now()-LN.t0)/1000);
+      st.textContent=`传输中 · ${total?Math.round(got/total*100):100}%`;
+      const mbps=got/1048576/sec,eta=mbps>0&&total>got?`还要约 ${Math.ceil((total-got)/1048576/mbps)} 秒`:'';
+      lnSpeed(mbps,eta,p.file||'');
+    }else if(p.phase==='merge'){st.textContent='合进备份库 · MERGING';lnSpeed(0,'合并中');}
+  });
+  if(ARK.onLan)ARK.onLan(ev=>{
+    if(ev.type==='paired'){if(LN.pairWait)LN.pairWait();toast('配对成功',`「${ev.peer.name}」已经和这台配对`,'ok',7000);}
+    else if(ev.type==='serving'&&ev.phase==='backup')toast('有电脑来同步',`「${ev.peer.name}」正在从这台拿备份：先给这台备份一次`,'info',6000);
+    else if(ev.type==='served')toast('发送完成',`「${ev.peer.name}」已经拿到这台的备份`,'ok',6000);
+    lnLoad();
+  });
+}
+
+/* ============================================================
+   03 Codex：几台电脑的会话合在一起，备份 / 同步
+   ============================================================ */
+const CX={busy:false,acc:0,total:0,n:0,items:0};
+const cxOk=()=>ST&&ST.codex&&!ST.codex.error;
+/** 这台电脑和备份库差多少：给顶部中间那块、导航角标用。 */
+function cxRelay(){
+  if(!ST||!ST.codex)return {k:'none',badge:null,text:'读取中…'};
+  if(ST.codex.error)return {k:'err',badge:'出错',cls:'warn',text:`读取 Codex 数据出错：<b>${esc(ST.codex.error.message)}</b>`};
+  const c=ST.codex,b=c.backup,L=c.live,y=c.sync||{toHere:0,toVault:0};
+  if(!b&&!L.exists)return {k:'none',badge:null,text:'这台电脑上没有 Codex 的数据，<br>备份库里也还没有。'};
+  if(!b)return {k:'nobackup',badge:'未备份',cls:'warn',dir:1,text:'<b>还没有备份过</b><br>点右上角「同步到这台」或「只备份」'};
+  if(b.incomplete)return {k:'incomplete',badge:'未完成',cls:'warn',dir:1,text:'<b>上次备份没做完</b><br>再备份一次'};
+  if(y.toHere&&y.toVault)return {k:'both',badge:'可同步',cls:'warn',dir:-1,text:`<b>两边都有新内容</b><br>备份里 ${y.toHere} 条、这台 ${y.toVault} 条 · 点「同步到这台」合在一起`};
+  if(y.toHere)return {k:'pending',badge:'可同步',cls:'warn',dir:-1,text:`<b>备份里有 ${y.toHere} 条会话这台没有或更新</b><br>点「同步到这台」接着聊`};
+  if(y.toVault)return {k:'here',badge:'待备份',cls:'warn',dir:1,text:`<b>这台有 ${y.toVault} 条新内容还没备份</b><br>${esc(b.time.slice(5,16))} 备份过 · 换电脑前再备份一次`};
+  return {k:'synced',badge:'已同步',cls:'ok',dir:0,text:`<b>这台和备份库一致</b><br>${esc(b.time.slice(5,16))} · ${ago(Date.now()-parseTime(b.time))}`};
+}
+function cxLink(r){
+  const col=r.cls==='warn'?'#ffbf4a':r.cls==='ok'?'#35ffb4':'#3c5368';
+  const flow=r.dir?`<path class="cxflow" d="${r.dir>0?'M46 75 Q120 18 194 75':'M194 75 Q120 18 46 75'}" fill="none" stroke="${col}" stroke-width="2" style="filter:drop-shadow(0 0 6px ${col})"/>
+    <circle r="4" fill="#fff" style="filter:drop-shadow(0 0 6px ${col})"><animateMotion dur="1.8s" repeatCount="indefinite" path="${r.dir>0?'M46 75 Q120 18 194 75':'M194 75 Q120 18 46 75'}"/></circle>`:'';
+  $('#cxLinkSvg').innerHTML=`
+    <path d="M46 75 Q120 18 194 75" fill="none" stroke="rgba(90,200,255,.14)" stroke-width="1.2"/>
+    ${flow}
+    <g transform="translate(46 92)" stroke="#3ce8ff" fill="none" stroke-width="1.5"><rect x="-22" y="-16" width="44" height="28" rx="3"/><path d="M-28 16h56"/></g>
+    <text x="46" y="136" text-anchor="middle" fill="#7d98ad" style="font:10px var(--mono)">THIS MAC</text>
+    <g transform="translate(194 92)" stroke="#a46bff" fill="none" stroke-width="1.5"><ellipse cx="0" cy="-12" rx="20" ry="6"/><path d="M-20 -12v22c0 3.3 9 6 20 6s20-2.7 20-6v-22"/><path d="M-20 -1c0 3.3 9 6 20 6s20-2.7 20-6"/></g>
+    <text x="194" y="136" text-anchor="middle" fill="#7d98ad" style="font:10px var(--mono)">VAULT</text>`;
+  const st=$('#cxState');st.className='cx-state'+(r.cls?' '+r.cls:'');st.innerHTML=r.text;
+}
+function renderCodex(){
+  if(!ST)return;
+  const r=cxRelay();cxLink(r);
+  if(!cxOk()){$('#cxHereB').innerHTML=`<div class="empty">${ST.codex?esc(ST.codex.error.message):'读取中…'}</div>`;$('#cxVaultB').innerHTML='';$('#cxBody').innerHTML='';return;}
+  const c=ST.codex,b=c.backup,L=c.live;
+  $('#cxHereTag').classList.toggle('off',!L.exists);$('#cxHereTag').textContent=L.exists?'LIVE':'EMPTY';
+  $('#cxHereB').innerHTML=L.exists?`<div class="cx-big"><b>${L.visible}</b><u>条会话</u></div>
+    <div class="kv"><span>最近</span><b title="${esc(L.latest?L.latest.title:'')}">${L.latest?esc(L.latest.title):'—'}</b>
+    <span>时间</span><b>${L.latest?fmtStamp(L.latest.ms)+' · '+ago(Date.now()-L.latest.ms):'—'}</b>
+    <span>数据</span><b>${bytes(L.bytes).s} · 含子任务 ${L.total} 条</b><span>电脑</span><b>${esc(c.me.name)}</b></div>`
+    :`<div class="empty">这台电脑上还没有 Codex 的数据。<br>可以把备份同步过来。</div>`;
+  $('#cxVaultTag').classList.toggle('off',!b);$('#cxVaultTag').textContent=b?'SAVED':'EMPTY';
+  $('#cxVaultB').innerHTML=b?`<div class="cx-big"><b>${b.visible}</b><u>条会话</u></div>
+    <div class="kv"><span>来自</span><b title="${esc(((ST.codex.sync||{}).machines||[]).map(m=>m.name).join('、'))}">${esc(((ST.codex.sync||{}).machines||[]).map(m=>m.name).join('、')||b.machine.name)}</b>
+    <span>时间</span><b>${esc(b.time.slice(0,16))} · ${ago(Date.now()-parseTime(b.time))}</b>
+    <span>大小</span><b>${bytes(b.bytes).s} · 含子任务 ${b.total} 条</b><span>版本</span><b>${esc(b.codexVersion||'—')}</b></div>`
+    :`<div class="empty">还没有 Codex 的备份。</div>`;
+  $('#cxRestore').disabled=!(b||L.exists)||CX.busy;$('#cxBackup').disabled=!L.exists||CX.busy;
+  renderCxCats();
+  const T=c.threads;
+  $('#cxCount').innerHTML=`<b>${T.length}</b> 条`;
+  $('#cxBody').innerHTML=T.slice(0,400).map((t,n)=>`<div class="trow cx" style="animation-delay:${Math.min(n,20)*30}ms" title="${esc(t.title)}">
+    <div class="tt">${t.pinned?'<span class="star">★</span>':''}<span>${esc(t.title||'未命名')}</span></div>
+    <span class="mono" title="${esc(t.cwd)}">${esc(basename(t.cwd)||'—')}</span><span class="mono">${esc(t.model||'—')}</span>
+    <span class="mono">${ago(Date.now()-t.ms)}</span><span class="okb">已备份</span></div>`).join('')
+    ||`<div class="empty">${b?'备份里没有会话。':'备份以后，这里会列出备份里的全部 Codex 会话。'}</div>`;
+}
+const CXCAT_COLORS={list:'#3ce8ff',chat:'#7d8bff',memory:'#35ffb4',skills:'#ffbf4a',config:'#a46bff',media:'#ff4fb0',other:'#7d98ad'};
+const CXCAT_DEFAULT=[['list','会话列表与项目'],['chat','聊天正文'],['memory','记忆'],['skills','技能与规则'],['config','配置'],['media','图片与附件']];
+function renderCxCats(){
+  const b=cxOk()&&ST.codex.backup,cats=b?b.categories:CXCAT_DEFAULT.map(([key,name])=>({key,name,bytes:0,files:0,items:[]}));
+  const max=Math.max(1,...cats.map(x=>x.bytes));
+  $('#cxCatSum').innerHTML=b?`<b>${cats.length}</b> 类 · ${bytes(b.bytes).s}`:'还没有备份';
+  $('#cxCats').innerHTML=cats.map(x=>{const col=CXCAT_COLORS[x.key]||'#7d98ad';
+    const note=x.key==='list'&&b?`${b.visible} 条会话`:x.key==='skills'||x.key==='memory'?`${x.itemCount||0} 项`:`${x.files} 个文件`;
+    return `<div class="cx-cat${x.files?'':' empty'}" data-k="${x.key}" style="color:${col}"><i></i><b>${esc(x.name)}<small>${b?esc(note):''}</small></b><em>${b?bytes(x.bytes).s:'—'}</em>
+      <div class="bar"><i style="width:${(x.bytes/max*100).toFixed(1)}%;background:${col}"></i></div></div>`;}).join('');
+  $$('#cxCats .cx-cat').forEach(el=>el.onclick=()=>{if(!el.classList.contains('empty'))openCxCat(el.dataset.k);});
+}
+async function openCxCat(key){
+  const b=ST.codex.backup,x=b.categories.find(c=>c.key===key);if(!x)return;
+  const root=ST.codex.vault+'/codex/';
+  const v=await modal(x.name,'CATEGORY · '+key.toUpperCase(),
+    `<p>${esc(x.desc)}。共 <b>${x.files}</b> 个文件，<b>${bytes(x.bytes).s}</b>，来自 ${esc(b.machine.name)} 在 ${esc(b.time.slice(0,16))} 的备份。</p>
+     <div class="cx-items">${x.items.map(it=>`<div class="cx-it"><span title="${esc(it.name)}">${esc(it.name)}</span><em>${it.files>1?it.files+' 个文件':''}</em><em>${bytes(it.bytes).s}</em></div>`).join('')}
+     ${x.itemCount>x.items.length?`<div class="cx-it"><span>…还有 ${x.itemCount-x.items.length} 项</span><em></em><em></em></div>`:''}</div>
+     <div class="note">这里只是查看。Codex 的各部分互相关联（会话列表要和聊天正文对得上），所以同步时按「整条会话」合并，不单独同步某一类。</div>`,
+    [{label:IS_MAC?'在访达中显示':'在文件夹中显示',value:'reveal'},{label:'关闭',primary:true,value:'ok'}]);
+  if(v==='reveal'&&x.items[0])call('reveal',root+x.items[0].name).catch(()=>{});
+}
+function cxProg(on,label,pct){
+  $('#cxProg').classList.toggle('run',!!on);
+  if(label!=null)$('#cxPl').textContent=label;
+  if(pct!=null)$('#cxBar').style.width=clamp(pct,0,100)+'%';
+}
+if(ARK)ARK.onProgress(p=>{
+  if(p.op==='codexBackup'){
+    if(p.phase==='db')cxProg(true,'快照数据库 · '+p.file,null);
+    else if(p.phase==='copy'){CX.acc+=p.bytes||0;cxProg(true,'复制 · '+p.file,Math.min(95,4+CX.acc/Math.max(1,CX.total)*96));}
+  }else if(p.op==='codexRestore'&&p.phase==='restore'){CX.n++;cxProg(true,'合并 · '+p.file,Math.min(95,CX.n/Math.max(1,CX.items)*100));}
+});
+/** 等 Codex（ChatGPT）完全退出。返回 true = 已退出，false = 用户取消。 */
+async function waitCodexQuit(what){
+  let run=await call('codexRunning');if(!run.length)return true;
+  const quitKey=IS_MAC?'⌘Q':'在右下角托盘图标上右键「退出」';
+  let cancelled=false;
+  const p=modal('请先退出 ChatGPT','WAITING',
+    `<p>${esc(what)}之前，需要先<b>完全退出 ChatGPT 桌面 App</b>（${quitKey}），命令行里的 codex 也要关掉。</p>
+     <p>Codex 开着时会一直写它的数据库，这时合并会和它打架。</p>
+     <div class="note">还在运行：${run.slice(0,4).map(esc).join('、')}</div>
+     <div class="wait"><i class="spin"></i>正在等待退出，退出后自动继续…</div>`,
+    [{label:'取消',value:'cancel'}]).then(v=>{cancelled=true;return v;});
+  while(!cancelled){await sleep(1200);if(cancelled)break;run=await call('codexRunning');if(!run.length){MODAL&&MODAL.close();await sleep(400);return true;}}
+  await p;return false;
+}
+/** 备份：把这台的 Codex 合进备份库（Codex 开着也可以）。quiet：同步前自动做的那次，不弹提示。 */
+async function cxBackup(quiet=false){
+  if(CX.busy||!cxOk())return false;
+  CX.busy=true;CX.acc=0;CX.total=ST.codex.live.bytes||1;renderCodex();
+  cxProg(true,'开始备份…',2);if(!quiet)SFX.blip();
+  try{
+    const r=await call('codexBackup');
+    cxProg(false,`备份完成 · ${r.seconds.toFixed(1)} 秒`,100);
+    if(!quiet)toast('Codex 已备份',`备份库里共 ${r.visible} 条会话${r.added?` · 新加 ${r.added} 条`:''}${r.updated?` · 更新 ${r.updated} 条`:''}${r.displaced?` · ${r.displaced} 个旧文件存进了「旧版本」`:''}`,'ok',6000);
+    CX.busy=false;await refresh();return true;
+  }catch(e){
+    CX.busy=false;cxProg(false,'没有备份',0);renderCodex();
+    toast('备份没有完成',e.message,'warn',8000);return false;
+  }
+}
+/** 同步到这台：先把这台的备份一下，再把备份库合进这台。两边的会话都留下，同一条取较新的。 */
+async function cxRestore(){
+  if(CX.busy||!cxOk())return;
+  if(ST.codex.live.exists&&!(await cxBackup(true)))return;
+  let plan;
+  try{plan=await call('codexPlan');}catch(e){
+    if(e.code==='NO_BACKUP'){toast('还没有备份','这台电脑上也没有 Codex 的数据','warn',6000);return;}
+    await modal('现在不能同步','CHECK',`<p>${esc(e.message)}</p>`,[{label:'知道了',primary:true,value:'ok'}]);return;}
+  const add=plan.toAdd||[],upd=plan.toUpdate||[];
+  if(!add.length&&!upd.length){
+    toast('已经是最新的',`这台的 Codex 和备份库一致，共 ${plan.mineCount} 条会话（已经备份好了）`,'ok',6000);return;}
+  const li=(arr)=>`<ul class="newer">${arr.slice(0,20).map(t=>`<li>${esc(t.title||'未命名')} · ${fmtStamp(t.ms)}</li>`).join('')}${arr.length>20?`<li>…还有 ${arr.length-20} 条</li>`:''}</ul>`;
+  const v=await modal('同步到这台电脑','SYNC',
+    `<p>把备份库（${esc((plan.machines&&plan.machines.length?plan.machines:[plan.from.name]).join('、'))}）合进这台电脑的 Codex。<b>这台原有的会话都留着</b>，同一条会话取较新的那份。</p>
+     <div class="big"><div><b>${add.length}</b>新加进来</div><div><b>${upd.length}</b>换成较新的</div><div><b>${plan.afterCount}</b>同步后共有</div></div>
+     ${add.length?`<div class="note">新加进来的会话：${li(add)}</div>`:''}
+     ${upd.length?`<div class="note">备份里更新的会话（这台的旧版本会存到一边，不删除）：${li(upd)}</div>`:''}
+     ${(plan.skippedDeleted||[]).length?`<div class="note">你删过、之后没在别处再聊过的 ${plan.skippedDeleted.length} 条不同步过来（备份库里还在，可以在备份档案里看）：${li(plan.skippedDeleted)}</div>`:''}
+     <p>被换掉的本机文件存到一边，可以在安全中心撤销。登录信息、设置（config.toml）、插件和日志不动。</p>`,
+    [{label:'取消',value:'no'},{label:'同步',primary:true,value:'yes'}]);
+  if(v!=='yes')return;
+  if(!(await waitCodexQuit('同步')))return;
+  CX.busy=true;CX.n=0;CX.items=plan.items||1;renderCodex();cxProg(true,'合并中…',3);
+  try{
+    const r=await call('codexRestore');
+    cxProg(false,`同步完成 · 新加 ${r.added} 条，更新 ${r.updated} 条`,100);
+    CX.busy=false;await refresh();
+    await modal('同步完成','DONE',`<p>现在可以打开 ChatGPT，在 Codex 里看到 <b>${r.afterCount??plan.afterCount}</b> 条会话：新加 <b>${r.added}</b> 条，更新 <b>${r.updated}</b> 条。</p>
+      <p>第一次打开可能要重新登录。项目文件夹（代码）本身不在同步范围里；如果项目在这台电脑上的路径不同，需要在 Codex 里重新选一下项目文件夹。</p>
+      ${r.moved?`<div class="note">被换掉的本机文件保存在：${esc(r.aside)}</div>`:''}`,[{label:'好',primary:true,value:'ok'}]);
+  }catch(e){CX.busy=false;cxProg(false,'没有同步',0);renderCodex();toast('同步没有完成',e.message,'warn',9000);}
+}
+async function cxUndo(run){
+  const e=ST.codex.history.find(x=>x.kind==='restore'&&x.run===run);if(!e)return;
+  const v=await modal('撤销这次 Codex 同步','UNDO',`<p>撤销 <b>${esc(e.time.slice(0,16))}</b> 那次同步：</p>
+    <ul><li>那次同步换上的文件（包括之后在上面新聊的内容）挪到一边保存，不删除；</li><li>同步前这台电脑原来的文件放回去。</li></ul>`,
+    [{label:'取消',value:'no'},{label:'撤销',primary:true,value:'yes'}]);
+  if(v!=='yes')return;
+  if(!(await waitCodexQuit('撤销')))return;
+  try{const r=await call('codexUndo',run);await refresh();renderRr();toast('已撤销',`现在的数据保存在 ${basename(r.away)}`,'ok',6500);}
+  catch(err){toast('撤销没有完成',err.message,'warn',7000);}
+}
+$('#cxBackup').onclick=()=>cxBackup(false);
+$('#cxRestore').onclick=()=>cxRestore();
+VIEWS.codex={enter(){renderCodex();},primary(){cxRestore();}};
+
+/* ============================================================
+   04 网页导出：ChatGPT、Claude 的分享链接 → 本地 Markdown
+   ============================================================ */
+const WE={list:[],dir:'',sel:null,busy:false};
+function weDetect(v){
+  try{const u=new URL(String(v||'').trim());if(u.protocol!=='https:'||!/^\/share\/[A-Za-z0-9-]{8,}\/?$/.test(u.pathname))return null;
+    const h=u.hostname.toLowerCase();return h==='chatgpt.com'||h==='chat.openai.com'?'chatgpt':h==='claude.ai'?'claude':null;}catch{return null;}
+}
+const weTag=site=>site==='chatgpt'?'<span class="tag-gpt">CHATGPT</span>':'<span class="tag-cl">CLAUDE</span>';
+function weSt(text,cls){const el=$('#weSt');el.className='we-st'+(cls?' '+cls:'');el.textContent=text;}
+function weInput(){
+  const site=weDetect($('#weUrl').value);
+  $('#weGpt').classList.toggle('on',site==='chatgpt');$('#weCl').classList.toggle('on',site==='claude');
+  $('#weGo').disabled=!site||WE.busy;
+  if(!WE.busy){const v=$('#weUrl').value.trim();
+    if(!v)weSt('在 ChatGPT 或 Claude 网页上点「分享」→「复制链接」，粘贴到这里。只能导出公开的分享链接。');
+    else if(!site)weSt('这不是 ChatGPT 或 Claude 的分享链接。链接应该像 https://chatgpt.com/share/… 或 https://claude.ai/share/…','err');
+    else weSt(`识别为 ${site==='chatgpt'?'ChatGPT':'Claude'} 分享链接，按回车或点「导出」。`,'ok');}
+}
+async function weLoad(){
+  try{const r=await call('webExports');WE.list=r.list;WE.dir=r.dir;}catch(e){WE.list=[];}
+  renderWe();
+}
+function renderWe(){
+  const L=WE.list;
+  $('#weCount').innerHTML=`<b>${L.length}</b> 个`;
+  $('#weBody').innerHTML=L.map((r,n)=>`<div class="trow we${r.missing?' missing':''}${WE.sel===r.md?' sel':''}" data-k="${n}" style="animation-delay:${Math.min(n,20)*30}ms">
+    <div class="tt"><span title="${esc(r.title)}">${esc(r.title)}</span></div><span>${weTag(r.site)}</span>
+    <span class="mono">${r.messages}<i class="we-ft">${esc(WE_EXT[r.format||'md'])}</i></span><span class="mono">${fmtStamp(r.exportedAt)}</span>
+    <span class="acts">${r.missing?'<span class="dimb">文件已被挪走</span>':`<button class="btn sm" data-open="${n}">打开</button><button class="btn sm" data-show="${n}">${IS_MAC?'访达':'文件夹'}</button>`}</span></div>`).join('')
+    ||'<div class="empty">还没有导出过。粘贴一条分享链接试试。</div>';
+  $$('#weBody .trow').forEach(el=>el.onclick=ev=>{if(ev.target.closest('button'))return;weShow(+el.dataset.k);});
+  $$('#weBody [data-open]').forEach(b=>b.onclick=()=>call('openExport',WE.list[+b.dataset.open].md).catch(e=>toast('打不开',e.message,'warn',5000)));
+  $$('#weBody [data-show]').forEach(b=>b.onclick=()=>call('reveal',WE.list[+b.dataset.show].md).catch(()=>{}));
+  if(WE.sel==null&&L.length)weShow(0);
+}
+function weShow(k){
+  const r=WE.list[k];if(!r)return;WE.sel=r.md;SFX.blip();
+  $$('#weBody .trow').forEach(x=>x.classList.toggle('sel',+x.dataset.k===k));
+  const name=r.site==='chatgpt'?'ChatGPT':'Claude';
+  $('#wePv').innerHTML=`<h3>${esc(r.title)}</h3><div class="meta">${weTag(r.site)} &nbsp;${r.messages} 条消息 · ${r.rounds} 轮${r.created?' · 创建于 '+fmtStamp(r.created):''}<br>导出于 ${fmtStamp(r.exportedAt)} · ${bytes(r.bytes).s}</div>
+    <div class="chat">${(r.preview||[]).map((m,i)=>`<div class="bub ${m.role==='user'?'u':'a'}" style="animation-delay:${i*90}ms">${esc(m.text)}${m.text.length>=280?'…':''}</div>`).join('')}</div>`;
+}
+async function weGo(){
+  const link=$('#weUrl').value.trim(),site=weDetect(link);
+  if(!site||WE.busy)return;
+  WE.busy=true;$('#weGo').disabled=true;$('.we-bar').classList.add('run');SFX.blip();
+  weSt('打开分享页…');
+  try{
+    const r=await call('webExport',link,WE.fmt);
+    $('#weUrl').value='';
+    if(r.skipped){weSt(`「${r.title}」和上次导出的内容一样，没有重复保存。`,'ok');toast('内容没有变化',`「${r.title}」上次已经导出过，没有重复保存`,'info',5000);}
+    else{weSt(`已导出「${r.title}」：${r.messages} 条消息。`,'ok');toast('导出完成',`「${r.title}」· ${r.messages} 条消息${r.again?' · 内容有更新，另存了一份新的':''}`,'ok',5500);}
+    WE.sel=r.md;await weLoad();const k=WE.list.findIndex(x=>x.md===r.md);if(k>=0)weShow(k);
+  }catch(e){weSt(e.message,'err');toast('没有导出',e.message,'warn',8000);}
+  finally{WE.busy=false;$('.we-bar').classList.remove('run');weInput();}
+}
+if(ARK)ARK.onProgress(p=>{if(p.op==='webExport'&&p.text)weSt(p.text);});
+$('#weUrl').oninput=weInput;
+$('#weUrl').onkeydown=e=>{e.stopPropagation();if(e.key==='Enter')weGo();};
+$('#weGo').onclick=weGo;
+$('#weOpenDir').onclick=async()=>{if(!WE.dir){await weLoad();}call('reveal',WE.list[0]?WE.list[0].md:WE.dir).catch(()=>{});};
+const WE_EXT={md:'MD',html:'HTML',txt:'TXT'};
+function weFmt(f){WE.fmt=WE_EXT[f]?f:'md';$$('#weFmt button').forEach(b=>b.classList.toggle('on',b.dataset.f===WE.fmt));}
+$$('#weFmt button').forEach(b=>b.onclick=()=>{weFmt(b.dataset.f);SFX.tick();});
+VIEWS.web={enter(){if(!WE.fmt)weFmt(ST&&ST.prefs&&ST.prefs.webFormat||'md');weInput();weLoad();setTimeout(()=>$('#weUrl').focus(),300);}};
+
+/* ============================================================
+   06 备份档案
+   ============================================================ */
+const AR={f:'all',q:'',sel:null};
+function accBadges(keys){return '<span class="acc">'+keys.map(k=>{const a=accOf(k);return a?`<i style="color:${a.color}" title="${esc(a.name)}">${a.k}</i>`:'';}).join('')+'</span>';}
+function renderChips(){
+  const inVault=ACC.filter(a=>a.backupN);
+  const chips=[['all','全部'],...inVault.map(a=>[a.key,(a.current?'当前 ':'账号 ')+a.k]),...(cxRows().length?[['codex','Codex']]:[]),['star','已置顶'],['arch','已归档'],['notx','无正文']];
+  if(!chips.some(c=>c[0]===AR.f))AR.f='all';
+  $('#arChips').innerHTML=chips.map(([f,l])=>`<button data-f="${esc(f)}" class="${AR.f===f?'on':''}">${esc(l)}</button>`).join('');
+  $$('#arChips button').forEach(b=>b.onclick=()=>{AR.f=b.dataset.f;SFX.tick();renderChips();renderAr();});
+}
+/** 备份里的 Codex 会话，整理成和 Claude 会话一样的字段。 */
+function cxRows(){
+  if(!cxOk())return [];
+  return ST.codex.threads.map(t=>({codex:t,sessionId:'codex:'+t.id,title:t.title,cwd:t.cwd,accounts:[],model:t.model,lastActivityMs:t.ms,createdMs:t.created,
+    hasTranscript:true,transcriptBytes:0,starred:t.pinned,archived:t.archived}));
+}
+function renderAr(){
+  if(!ST)return;
+  const CR=cxRows(),q=AR.q.trim().toLowerCase();
+  const S=CR.length?[...ST.status.sessions,...CR].sort((a,b)=>b.lastActivityMs-a.lastActivityMs):ST.status.sessions;
+  $('#arSub').textContent=CR.length?`Claude ${ST.status.sessions.length} 条 · Codex ${CR.length} 条 · 每一条都能找回`:`${S.length} 条会话 · 每一条都能找回`;
+  const rows=S.filter(s=>(AR.f==='all'||(AR.f==='codex'?!!s.codex:AR.f==='star'?s.starred:AR.f==='arch'?s.archived:AR.f==='notx'?!s.hasTranscript:s.accounts.includes(AR.f)))
+    &&(!q||(s.title+' '+s.cwd).toLowerCase().includes(q)));
+  $('#arBody').innerHTML=rows.slice(0,500).map((s,n)=>`<div class="trow${AR.sel===s.sessionId?' sel':''}" data-id="${esc(s.sessionId)}" style="animation-delay:${Math.min(n,20)*30}ms">
+    <div class="tt">${s.starred?'<span class="star">★</span>':''}<span title="${esc(s.title)}">${esc(s.title||'未命名')}</span></div><span class="mono" title="${esc(s.cwd)}">${esc(basename(s.cwd)||'—')}</span><span>${s.codex?'<span class="tag-cx">CODEX</span>':accBadges(s.accounts)}</span>
+    <span class="mono">${s.transcriptBytes?bytes(s.transcriptBytes).s:s.codex?'有':'—'}</span><span class="mono">${ago(Date.now()-s.lastActivityMs)}</span><span class="mono">${esc((s.model||'').replace(/^claude-/,'')||'—')}</span>
+    ${!s.hasTranscript?'<span class="warnb">无正文</span>':s.archived?'<span class="dimb">已备份 · 已归档</span>':'<span class="okb">已备份</span>'}</div>`).join('')
+    ||`<div class="empty">${S.length?'没有匹配的会话':'备份里还没有会话。<br>点「一键同步」或总览页的「立即备份」开始第一次备份。'}</div>`;
+  $$('#arBody .trow').forEach(r=>r.onclick=()=>openDr(r.dataset.id));
+}
+async function openDr(id){
+  if(id.startsWith('codex:'))return openCxDr(id);
+  const s=ST.status.sessions.find(x=>x.sessionId===id);if(!s)return;
+  AR.sel=id;SFX.blip();
+  $$('#arBody .trow').forEach(x=>x.classList.toggle('sel',x.dataset.id===id));
+  const reveal=IS_MAC?'在访达中显示':'在文件夹中显示';
+  $('#drB').innerHTML=`<h3>${s.starred?'<span style="color:var(--amber)">★</span> ':''}${esc(s.title||'未命名')}</h3>
+    <div class="kv"><span>会话 ID</span><b>${esc(s.cliSessionId||'—')}</b><span>项目文件夹</span><b class="wrap">${esc(s.cwd||'—')}</b>
+    <span>所在账号</span><b>${accBadges(s.accounts)} ${s.accounts.length>1?'&nbsp;多个账号都有 · 恢复时取最新版':''}</b>
+    <span>聊天正文</span><b id="drTx">${s.hasTranscript?bytes(s.transcriptBytes).s+' · 读取中…':'没有（备份前已被清理）'}</b>
+    <span>创建</span><b>${fmtStamp(s.createdMs)}</b><span>最后活动</span><b>${fmtStamp(s.lastActivityMs)}</b><span>模型</span><b>${esc(s.model||'—')}</b></div>
+    <div class="chat" id="drChat"></div>
+    <div class="dr-act"><button class="btn sm primary" id="drExp" ${s.hasTranscript?'':'disabled'}>导出为 Markdown</button><button class="btn sm" id="drShow" ${s.hasTranscript?'':'disabled'}>${reveal}</button></div>`;
+  $('#arWrap').classList.add('open');
+  let file=null;
+  if(s.hasTranscript){
+    try{const p=await call('preview',s.cliSessionId);if(AR.sel!==id)return;file=p.file;
+      $('#drTx').textContent=`${bytes(s.transcriptBytes).s} · ${p.turns} 轮对话`;
+      $('#drChat').innerHTML=p.messages.map((m,k)=>`<div class="bub ${m.role==='user'?'u':'a'}" style="animation-delay:${k*120}ms">${esc(m.text)}</div>`).join('')||'<div class="empty">正文里没有文字内容</div>';
+    }catch(e){$('#drChat').innerHTML=`<div class="empty">${esc(e.message)}</div>`;}
+  }else $('#drChat').innerHTML='<div class="empty">这条会话的聊天正文在备份之前就被 Claude 自动清理了。</div>';
+  $('#drExp').onclick=async()=>{try{const p=await call('exportMarkdown',s.cliSessionId,s.title);if(p)toast('导出完成',basename(p),'ok',3200);}catch(e){toast('导出失败',e.message,'warn',5000);}};
+  $('#drShow').onclick=()=>{if(file)call('reveal',file).catch(()=>{});};
+}
+function openCxDr(id){
+  const s=cxRows().find(x=>x.sessionId===id);if(!s)return;const t=s.codex;
+  AR.sel=id;SFX.blip();
+  $$('#arBody .trow').forEach(x=>x.classList.toggle('sel',x.dataset.id===id));
+  $('#drB').innerHTML=`<h3>${t.pinned?'<span style="color:var(--amber)">★</span> ':''}${esc(t.title||'未命名')}</h3>
+    <div class="kv"><span>会话 ID</span><b>${esc(t.id)}</b><span>项目文件夹</span><b class="wrap">${esc(t.cwd||'—')}</b>
+    <span>来源</span><b><span class="tag-cx">CODEX</span>${esc(ST.codex.backup.machine.name)} 的备份</b>
+    <span>创建</span><b>${fmtStamp(t.created)}</b><span>最后活动</span><b>${fmtStamp(t.ms)}</b><span>模型</span><b>${esc(t.model||'—')}</b>
+    <span>用量</span><b>${t.tokens?t.tokens.toLocaleString('en-US')+' tokens':'—'}</b></div>
+    <div class="chat"><div class="empty">Codex 的会话按整条会话备份和同步。<br>同步到电脑上以后，在 ChatGPT 的 Codex 里打开就能看到完整内容。</div></div>
+    <div class="dr-act"><button class="btn sm" id="drShow">${IS_MAC?'在访达中显示备份':'在文件夹中显示备份'}</button></div>`;
+  $('#arWrap').classList.add('open');
+  $('#drShow').onclick=()=>call('reveal',ST.codex.vault+'/codex').catch(()=>{});
+}
+$('#drClose').onclick=()=>{AR.sel=null;$('#arWrap').classList.remove('open');$$('#arBody .trow').forEach(x=>x.classList.remove('sel'));};
+$('#arQ').oninput=e=>{AR.q=e.target.value;renderAr();};
+$('#arQ').onkeydown=e=>e.stopPropagation();
+VIEWS.archive={enter(){renderChips();renderAr();}};
+
+/* ============================================================
+   05 备份记录
+   ============================================================ */
+function dayKey(ms){const d=new Date(ms);return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;}
+function renderChart(){
+  const H_=allHistory(),today=new Date();today.setHours(0,0,0,0);
+  const DAYS=[];for(let i=29;i>=0;i--){const ms=today.getTime()-i*864e5;DAYS.push({i,ms,v:0,n:0,files:0});}
+  const idx=new Map(DAYS.map((d,k)=>[dayKey(d.ms),k]));
+  for(const e of H_)if(e.kind==='backup'){const k=idx.get(dayKey(parseTime(e.time)));if(k!==undefined){DAYS[k].v+=parseSize(e.size);DAYS[k].n++;DAYS[k].files+=e.files;}}
+  const svg=$('#chartSvg'),bb=svg.getBoundingClientRect(),W=bb.width/SCALE||1000,H=bb.height/SCALE||220,n=DAYS.length,bw=W/n;
+  const mxv=Math.max(.1,...DAYS.map(d=>d.v)),p10=Math.pow(10,Math.floor(Math.log10(mxv))),max=[1,2,4,5,10].map(k=>k*p10).find(k=>k>=mxv);
+  svg.setAttribute('viewBox',`0 0 ${W.toFixed(0)} ${H.toFixed(0)}`);
+  let s=`<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3ce8ff"/><stop offset="1" stop-color="#3d7dff" stop-opacity=".15"/></linearGradient>
+    <linearGradient id="gBarH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#3ce8ff" stop-opacity=".3"/></linearGradient></defs>`;
+  for(const g of [0,.25,.5,.75,1]){const y=H-22-(H-34)*g;const lv=max*g;s+=`<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="rgba(90,200,255,.08)"/><text x="${W}" y="${y-4}" text-anchor="end" fill="#3c5368" style="font:10px var(--mono)">${g===0?'0':+lv.toPrecision(3)}</text>`;}
+  DAYS.forEach((d,k)=>{const h=(H-34)*Math.min(1,d.v/max)+(d.n&&d.v<max*.01?2:0),x=k*bw+bw*.22,y=H-22-h;const dt=new Date(d.ms);
+    s+=`<g class="bar-g" data-k="${k}"><rect x="${k*bw}" y="0" width="${bw}" height="${H}" fill="transparent"/><rect class="bar-r" x="${x}" width="${bw*.56}" y="${H-22}" height="0" data-h="${h}" rx="1.5" fill="url(#gBar)" style="filter:drop-shadow(0 0 4px rgba(60,232,255,.5))"/></g>`;
+    if(k%5===0||k===n-1)s+=`<text x="${k*bw+bw/2}" y="${H-4}" text-anchor="middle" fill="#7d98ad" style="font:10px var(--mono)">${k===n-1?'今天':pad(dt.getMonth()+1)+'/'+pad(dt.getDate())}</text>`;});
+  svg.innerHTML=s;
+  const bars=$$('#chartSvg .bar-r'),t0=performance.now(),base=H-22;
+  (function grow(nw){let busy=false;bars.forEach((r,k)=>{const k2=clamp((nw-t0-k*22)/900);if(k2<1)busy=true;const e=easeOut(k2),h=+r.dataset.h*e;
+    r.setAttribute('height',h.toFixed(1));r.setAttribute('y',(base-h).toFixed(1));});if(busy)requestAnimationFrame(grow);})(t0);
+  const tip=$('#tip');
+  $$('#chartSvg .bar-g').forEach(g=>{g.onmouseenter=()=>{const d=DAYS[+g.dataset.k],dt=new Date(d.ms);
+      tip.innerHTML=`${dt.getMonth()+1} 月 ${dt.getDate()} 日 · <b>${d.v.toFixed(1)} MB</b><br>${d.n?d.n+' 次备份 · '+d.files+' 个文件新增/更新':'当天没有备份'}`;tip.style.opacity=1;};
+    g.onmousemove=e=>{const b=$('#chart').getBoundingClientRect();tip.style.left=((e.clientX-b.left)/SCALE+14)+'px';tip.style.top=((e.clientY-b.top)/SCALE-10)+'px';};
+    g.onmouseleave=()=>tip.style.opacity=0;});
+  const recent=H_.filter(e=>e.kind==='backup'&&Date.now()-parseTime(e.time)<30*864e5);
+  $('#tlPill').innerHTML=`近 30 天 <b>${recent.length} 次备份</b> · 备份库 <b>${bytes(vaultBytes()).s}</b>`;
+}
+function renderTl(){
+  const H_=allHistory();
+  const firstOf=cx=>{for(let i=H_.length-1;i>=0;i--)if(H_[i].kind==='backup'&&(H_[i].app==='codex')===cx)return H_[i];return null;};
+  const F1=firstOf(false),F2=firstOf(true);
+  $('#tlB').innerHTML=H_.slice(0,60).map((e,k)=>{
+    const first=e===F1||e===F2;
+    if(e.app==='codex'){
+      if(e.kind==='backup')return `<div class="tl-i" style="--c:${first?'#ffbf4a':'#a46bff'};animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${first?'Codex 首次备份':'Codex 备份'}</em><b style="font-weight:500">${esc(e.machine)} · ${e.sessions} 条会话</b><time>${esc(e.time.slice(5,16))}</time></div><p>更新 ${e.files} 个文件 · ${esc(e.size)}</p></div>`;
+      return `<div class="tl-i${e.undone?' undone':''}" style="--c:#a46bff;animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${e.undone?'已撤销':'Codex 同步'}</em><b style="font-weight:500">同步到 ${esc(e.machine)}</b><time>${esc(e.time.slice(5,16))}</time></div><p>换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边</p></div>`;
+    }
+    if(e.kind==='backup')return `<div class="tl-i" style="--c:${first?'#ffbf4a':'#3ce8ff'};animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${first?'首次备份':'备份'}</em><b style="font-weight:500">共 ${e.sessions} 条会话</b><time>${esc(e.time.slice(5,16))}</time></div><p>新增/更新 ${e.files} 个文件 · ${esc(e.size)}</p></div>`;
+    return `<div class="tl-i${e.undone?' undone':''}" style="--c:#35ffb4;animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${e.undone?'已撤销':'恢复'}</em><b style="font-weight:500">${esc(accLabel(e.target))}</b><time>${esc(e.time.slice(5,16))}</time></div><p>新建 ${e.added} 个文件 · 替换 ${e.replaced} 个${e.replaced?' · 原文件已存档':''}</p></div>`;
+  }).join('')||'<div class="empty" style="grid-column:1/-1">还没有备份记录。</div>';
+}
+VIEWS.timeline={enter(){if(!ST)return;renderChart();renderTl();}};
+
+/* ============================================================
+   06 安全中心：恢复记录 + 撤销
+   ============================================================ */
+function renderRr(){
+  const L_=allHistory().filter(e=>e.kind==='restore');
+  // Codex 只能撤销最近一次同步（撤销更早的会把之后的进度挪到没人记得的地方）
+  const cxLatest=L_.filter(e=>e.app==='codex'&&!e.undone).map(e=>String(e.run)).sort().pop();
+  $('#rrB').innerHTML=L_.map(e=>e.app==='codex'
+    ?`<div class="rr-i"><div><span class="tag-cx">CODEX</span>${e.undone?'（已撤销）':''}同步到 ${esc(e.machine)}<small>${esc(e.time.slice(0,16))} · 换上 ${e.placed} 项 · 原来的 ${e.moved} 项已保存${!e.undone&&String(e.run)!==cxLatest?' · 要先撤销后面那次':''}</small></div><span class="n">原数据已保存</span><button class="btn sm" data-cx="${esc(e.run)}" ${e.undone||String(e.run)!==cxLatest?'disabled':''}>↶ 撤销</button></div>`
+    :`<div class="rr-i"><div>${e.undone?'（已撤销）':''}${e.partial?'（没做完）':''}恢复到 ${esc(accLabel(e.target))}<small>${esc(e.time.slice(0,16))} · 新建 ${e.added} 个文件 · 替换 ${e.replaced} 个</small></div><span class="n">清单已保存</span><button class="btn sm" data-r="${esc(e.record)}" ${e.undone?'disabled':''}>↶ 撤销</button></div>`).join('')
+    ||'<div class="empty">还没有恢复过。每次同步写入当前账号后，这里会留一条记录，可以一键撤销。</div>';
+  $$('#rrB .btn[data-r]').forEach(b=>b.onclick=()=>undo(b.dataset.r));
+  $$('#rrB .btn[data-cx]').forEach(b=>b.onclick=()=>cxUndo(b.dataset.cx));
+}
+async function undo(record){
+  const e=ST.status.history.find(x=>x.record===record);if(!e)return;
+  const v=await modal('撤销这次恢复','UNDO',`<p>撤销 <b>${esc(e.time.slice(0,16))}</b> 那次恢复：</p>
+    <ul><li>这次<b>新建</b>的 ${e.added} 个文件，挪进恢复记录里的「撤销移出」文件夹（不删除）；</li><li>这次<b>替换</b>的 ${e.replaced} 个文件，放回替换前的原版本。</li></ul>
+    <div class="note">恢复之后又被改动过的文件（比如在 Claude 里接着聊过的会话）会保留现状，不会被撤销。</div>`,
+    [{label:'取消',value:'no'},{label:'撤销',primary:true,value:'yes'}]);
+  if(v!=='yes')return;
+  if(!(await waitClaudeQuit('撤销')))return;
+  try{const r=await call('undo',record);await refresh();renderRr();
+    toast('已撤销',`移出 ${r.moved} 个文件，放回 ${r.restored} 个原文件${r.kept.length?`，${r.kept.length} 个之后改动过的文件保留现状`:''}`,'ok',6500);}
+  catch(err){toast('撤销没有完成',err.message,'warn',7000);}
+}
+VIEWS.security={enter(){if(ST)renderRr();}};
+
+/* ============================================================
+   07 设置
+   ============================================================ */
+$('#dataDirPick').onclick=async()=>{
+  try{const d=await call('chooseDataDir');if(!d)return;await refresh();go(CUR);toast('备份库位置已更改',d,'ok',4200);}catch(e){toast('没有更改',e.message,'warn',5000);}
+};
+$('#dataDirOpen').onclick=()=>{if(ST)call('reveal',ST.prefs.dataDir).catch(()=>{});};
+VIEWS.settings={enter(){}};
+
+/* ============================================================
+   键盘：1-9 切换页面 · 空格 开始同步 · R 复位 · B 重播开场
+   ============================================================ */
+const ORDER=['overview','sync','codex','web','migrate','archive','timeline','security','settings'];
+addEventListener('keydown',e=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  if(MODAL){if(e.key==='Escape')MODAL.close();return;}
+  if(e.target&&e.target.tagName==='INPUT')return;
+  if(e.key>='1'&&e.key<='9'){go(ORDER[+e.key-1]);}
+  else if(e.key===' '||e.key==='Enter'){e.preventDefault();VIEWS[CUR]&&VIEWS[CUR].primary&&VIEWS[CUR].primary();}
+  else if(e.key==='r'||e.key==='R'){$('#toasts').innerHTML='';VIEWS[CUR]&&VIEWS[CUR].reset&&VIEWS[CUR].reset();}
+  else if(e.key==='b'||e.key==='B'){boot(true);}
+});
+addEventListener('contextmenu',e=>{if(!e.target.closest('input,.kv,.bub'))e.preventDefault();});
+
+/* ============================================================
+   主循环 / 启动
+   ============================================================ */
+function loop(n){const t=n/1000;BG.frame(t);const V=VIEWS[CUR];if(V&&V.frame)V.frame(t);requestAnimationFrame(loop);}
+
+async function boot(replay=false){
+  const b=$('#boot'),log=$('#bootlog'),bar=$('#bootbar i');
+  const anim=replay||BOOT_ANIM;
+  b.style.transition='none';b.classList.remove('gone');void b.offsetWidth;b.style.transition='';
+  const an=$$('#boot .br1,#boot .br2,#boot .br3,#boot .bd,#boot h1,#boot .bs');
+  an.forEach(e=>e.style.animation='none');void document.body.offsetWidth;an.forEach(e=>e.style.animation='');
+  log.innerHTML='';bar.style.width='0';
+  const line=(a,s,i,n)=>{log.insertAdjacentHTML('beforeend',`<div><span>${esc(a)}</span><b>${esc(s)}</b></div>`);bar.style.width=((i+1)/n*100)+'%';SFX.data();};
+  const t0=performance.now();
+  let err=null;
+  if(!replay||!ST){try{await refresh();}catch(e){err=e;}}
+  if(err){line('载入备份库','ERROR',0,1);$('#stL').innerHTML=`<i class="dot amber"></i>${esc(err.message)}`;
+    setTimeout(()=>{b.classList.add('gone');toast('读取失败',err.message,'warn',9000);},1200);return;}
+  const s=ST.status;
+  const L_=[['载入备份库',s.sessions.length||s.history.length?'OK':'NEW'],[`映射账号 ${ACC.map(a=>a.k).join(' · ')||'—'}`,'OK'],
+    [`校验会话 ${s.withTranscript} / ${s.sessions.length}`,'OK'],[`挂载聊天正文 ${bytes(ST.vault.transcriptBytes).s}`,'OK'],['系统就绪','READY']];
+  const step=anim?260:0,wait=anim?Math.max(0,700-(performance.now()-t0)):0;
+  L_.forEach(([a,st],i)=>setTimeout(()=>line(a,st,i,L_.length),wait+i*step));
+  setTimeout(()=>{b.classList.add('gone');go(CUR);
+    setTimeout(()=>{
+      if(!ST.live.accounts.length)toast('没有找到 Claude 的会话','这台电脑上还没有 Claude 桌面 App「Code」栏的会话数据。','warn',7000);
+      else if(!s.sessions.length)toast('还没有备份','点「一键同步」：先备份本机所有账号，再把会话合进当前账号。','info',6500);
+      else if(ST.sync&&!SYNCED)toast('当前账号可以同步',`备份里有 ${ST.sync.newRecords} 条会话当前账号还没有，建议一键同步`,'warn',6000);
+      else if(ST.syncError&&ST.syncError.code==='EMPTY_ACCOUNT')toast('新账号还没有会话','先在 Claude 的「Code」栏随便开一个会话，再来同步。','warn',7000);
+    },700);},wait+L_.length*step+(anim?450:0));
+}
+$('#boot').onclick=()=>{$('#boot').classList.add('gone');};
+
+(async function start(){
+  addEventListener('resize',fit);
+  fit();requestAnimationFrame(loop);
+  // 先读一次设置（音效、粒子、开场动画）
+  try{ST=await call('state');buildAccounts();SYNCED=!!(ST.sync&&ST.sync.nothingToDo);
+    setSfx(ST.prefs.sfx!==false,false);setBg(ST.prefs.particles!==false,false);BOOT_ANIM=ST.prefs.bootAnim!==false;$('#bootSw').classList.toggle('on',BOOT_ANIM);renderChrome();}
+  catch(e){}
+  boot();
+})();

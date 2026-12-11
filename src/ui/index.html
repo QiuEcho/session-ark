@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>会话方舟</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="bg"></canvas>
+
+<!-- 顶栏 -->
+<header id="topbar">
+  <div class="faux-lights"><i></i><i></i><i></i></div>
+  <div class="brand">
+    <img class="logo" src="icon.png" alt="">
+    <div><b>会话方舟</b><span>SESSION ARK</span></div>
+  </div>
+  <div class="tb-right">
+    <span class="pill" id="pillVault"><i class="dot pulse"></i>备份库 <b>读取中</b></span>
+    <span class="pill" id="pillAcc"><i class="dot amber"></i>当前账号 <b>—</b></span>
+  </div>
+</header>
+
+<div id="viewport"><div id="stage">
+
+  <!-- 侧栏 -->
+  <aside id="side">
+    <div class="side-cap">NAVIGATION</div>
+    <nav id="nav">
+      <a data-v="overview" class="on"><span class="ix">01</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span class="lb">总览<small>OVERVIEW</small></span></a>
+      <a data-v="sync"><span class="ix">02</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg>
+        <span class="lb">一键同步<small>SYNC</small></span><span class="badge" id="syncBadge">—</span></a>
+      <a data-v="codex"><span class="ix">03</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 10l3 2.5-3 2.5"/><path d="M12.5 15.5h4"/></svg>
+        <span class="lb">Codex<small>CODEX</small></span><span class="badge" id="cxBadge" style="display:none">—</span></a>
+      <a data-v="web"><span class="ix">04</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+        <span class="lb">网页导出<small>SHARE LINK</small></span></a>
+      <a data-v="migrate"><span class="ix">05</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="14" width="7" height="6" rx="1"/><rect x="15" y="14" width="7" height="6" rx="1"/><path d="M5.5 14C6 6.5 18 6.5 18.5 14"/><path d="M16.3 11.6l2.2 2.4 2.1-2.5"/></svg>
+        <span class="lb">局域网同步<small>LAN SYNC</small></span><span class="badge" id="lnBadge" style="display:none">—</span></a>
+      <a data-v="archive"><span class="ix">06</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/></svg>
+        <span class="lb">备份档案<small>ARCHIVE</small></span></a>
+      <a data-v="timeline"><span class="ix">07</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span class="lb">备份记录<small>TIMELINE</small></span></a>
+      <a data-v="security"><span class="ix">08</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>
+        <span class="lb">安全中心<small>SECURITY</small></span></a>
+      <a data-v="settings"><span class="ix">09</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+        <span class="lb">设置<small>SETTINGS</small></span></a>
+    </nav>
+    <div class="side-sp"></div>
+    <div class="vault">
+      <div class="vh2"><span>备份库</span><b id="sideSize">—</b></div>
+      <div class="bar"><i id="sideBar" style="width:0"></i></div>
+      <div class="vrow"><span>会话</span><b id="sideN">—</b></div>
+      <div class="vrow"><span>完整度</span><b class="gr" id="sideInteg">—</b></div>
+      <div class="vrow"><span>最近备份</span><b id="sideLast">—</b></div>
+    </div>
+    <div class="devchip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>
+      <div><b id="devName">本机</b><small id="devOs">—</small></div>
+    </div>
+  </aside>
+
+  <main id="main">
+
+    <!-- 01 总览 -->
+    <section class="view on" id="v-overview">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="系统总览">系统总览</h1>
+          <div class="sub">SYSTEM OVERVIEW · <em>所有账号的会话，汇于一处</em></div></div>
+        <div class="acts">
+          <button class="btn" id="btnBackup">⤓ 立即备份</button>
+          <button class="btn primary" data-go="sync">⟳ 一键同步</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="panel stat"><div class="k">已接入账号<small>ACCOUNTS</small></div>
+          <div class="v"><span id="stAcc">0</span><u>个</u></div><div class="d" id="stAccD">—</div><svg class="spark" data-spark="1"></svg></div>
+        <div class="panel stat"><div class="k">备份内会话<small>SESSIONS</small></div>
+          <div class="v"><span id="stSess">0</span><u>条</u></div><div class="d" id="stSessD">—</div><svg class="spark" data-spark="2"></svg></div>
+        <div class="panel stat"><div class="k">聊天正文<small>TRANSCRIPTS</small></div>
+          <div class="v"><span id="stTx">0</span><u id="stTxU">MB</u></div><div class="d" id="stTxD">—</div><svg class="spark" data-spark="3"></svg></div>
+        <div class="panel stat"><div class="k">当前账号<small>CURRENT</small></div>
+          <div class="v"><span id="stCur">0</span><u>条</u></div><div class="d" id="stCurD">—</div><svg class="spark" data-spark="4"></svg></div>
+      </div>
+      <div class="ov-grid">
+        <div class="panel map"><div class="ph"><b>账号星图</b><span>// ACCOUNT CONSTELLATION</span><div class="r"><em class="live">LIVE</em></div></div>
+          <canvas id="cv-map"></canvas></div>
+        <div class="ov-right">
+          <div class="panel"><div class="ph"><b>备份完整度</b><span>// INTEGRITY</span></div>
+            <div class="integ">
+              <div class="ring"><svg viewBox="0 0 128 128">
+                <circle cx="64" cy="64" r="54" fill="none" stroke="rgba(53,255,180,.12)" stroke-width="8"/>
+                <circle id="integArc" cx="64" cy="64" r="54" fill="none" stroke="#35ffb4" stroke-width="8" stroke-linecap="round" stroke-dasharray="339.3" stroke-dashoffset="339.3" style="filter:drop-shadow(0 0 6px #35ffb4);transition:stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)"/>
+                <circle cx="64" cy="64" r="43" fill="none" stroke="rgba(60,232,255,.25)" stroke-width="1" stroke-dasharray="2 5"/>
+              </svg><div class="c"><b><span id="integNum">0</span>%</b><small>有正文</small></div></div>
+              <div class="chk" id="integChk"></div>
+            </div>
+          </div>
+          <div class="panel recent"><div class="ph"><b>最近活动</b><span>// ACTIVITY</span></div>
+            <div class="rlist" id="recent"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 一键同步 -->
+    <section class="view" id="v-sync">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="一键同步">一键同步</h1>
+          <div class="sub">MERGE ENGINE · <em>先备份，再把所有账号的会话合进当前账号，同一会话只留最新版本</em></div></div>
+        <div class="acts"><span class="pill" id="syRoute">来源 <b>—</b> → 目标 <b>—</b></span></div>
+      </div>
+      <div class="sy-grid">
+        <div class="panel sy-stage" id="syStage"><div class="ph"><b>会话合并引擎</b><span>// MERGE ENGINE</span><div class="r"><em class="live">READY</em></div></div>
+          <canvas id="cv-sync"></canvas>
+          <button class="engage" id="engage">
+            <svg viewBox="0 0 236 236">
+              <g class="r1"><circle cx="118" cy="118" r="113" fill="none" stroke="#3ce8ff" stroke-opacity=".55" stroke-width="1.2" stroke-dasharray="4 7"/></g>
+              <g class="r2"><circle cx="118" cy="118" r="98" fill="none" stroke="#a46bff" stroke-opacity=".7" stroke-width="2" stroke-dasharray="88 50 12 50"/></g>
+            </svg>
+            <div class="core"><b>开始同步</b><small>ENGAGE</small></div>
+          </button>
+          <div class="stepper" id="syStep">
+            <div class="step"><i>1</i>备份与扫描</div><div class="step"><i>2</i>比对去重</div><div class="step"><i>3</i>安全存档</div>
+            <div class="step"><i>4</i>写入当前账号</div><div class="step"><i>5</i>完成</div>
+          </div>
+        </div>
+        <div class="sy-right">
+          <div class="panel term"><div class="ph"><b>系统日志</b><span>// CONSOLE</span><div class="r"><span id="syClock" style="font-family:var(--mono);font-size:11px;color:var(--dim)">00:00.0</span></div></div>
+            <div class="body" id="syLog"><div class="ln idle">等待指令 … 点击「开始同步」<span class="cur"></span></div></div></div>
+          <div class="panel result hide" id="syRes"><div class="ph"><b>同步结果</b><span>// RESULT</span></div>
+            <div class="rgrid">
+              <div><b style="color:var(--cyan)" id="rNew">0</b><small>新建</small></div>
+              <div><b style="color:var(--violet)" id="rDup">0</b><small>去重</small></div>
+              <div><b id="rRep">0</b><small>更新</small></div>
+              <div><b style="color:var(--green)">0</b><small>原账号改动</small></div>
+            </div>
+            <p><i class="dot"></i><span id="rLine">—</span></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 Codex -->
+    <section class="view" id="v-codex">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="Codex 备份">Codex 备份</h1>
+          <div class="sub">CODEX SYNC · <em>ChatGPT 里的 Codex：几台电脑的会话合在一起，同一条以最新的为准</em></div></div>
+        <div class="acts">
+          <button class="btn" id="cxBackup">⤓ 只备份</button>
+          <button class="btn primary" id="cxRestore">⟲ 同步到这台</button>
+        </div>
+      </div>
+      <div class="cx-top">
+        <div class="panel cx-node" id="cxHere"><div class="ph"><b>这台电脑</b><span>// THIS MAC</span><div class="r"><em class="live" id="cxHereTag">LIVE</em></div></div>
+          <div class="cx-b" id="cxHereB"></div></div>
+        <div class="panel cx-link"><svg viewBox="0 0 240 150" id="cxLinkSvg"></svg><div class="cx-state" id="cxState">—</div></div>
+        <div class="panel cx-node" id="cxVault"><div class="ph"><b>备份库</b><span>// VAULT</span><div class="r"><em class="live" id="cxVaultTag">—</em></div></div>
+          <div class="cx-b" id="cxVaultB"></div></div>
+      </div>
+      <div class="cx-grid">
+        <div class="panel table cx-table">
+          <div class="ph"><b>备份里的 Codex 会话</b><span>// THREADS</span><div class="r"><span class="pill" id="cxCount">—</span></div></div>
+          <div class="thead cx"><span>会话 THREAD</span><span>项目 PROJECT</span><span>模型</span><span>最后活动</span><span>状态</span></div>
+          <div class="tbody" id="cxBody"></div>
+        </div>
+        <div class="cx-side">
+          <div class="panel cx-prog" id="cxProg"><div class="ph"><b>进度</b><span>// PROGRESS</span></div>
+            <div class="cx-pb"><div class="bar"><i id="cxBar" style="width:0"></i></div><div class="cx-pl" id="cxPl">待命</div></div></div>
+          <div class="panel cx-what"><div class="ph"><b>备份分类</b><span>// CATEGORIES</span><div class="r"><span class="pill" id="cxCatSum">—</span></div></div>
+            <div class="cx-cats" id="cxCats"></div>
+            <div class="cx-foot">不备份：登录信息（换电脑后重新登录一次）、日志、插件、缓存，以及项目代码本身。<br>备份是把这台的会话合进备份库，同步是把备份库合进这台：两边的会话都留下，同一条取较新的。备份库里的东西只会增加，被替换的旧内容存进「旧版本」。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 网页导出 -->
+    <section class="view" id="v-web">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="网页导出">网页导出</h1>
+          <div class="sub">SHARE LINK EXPORT · <em>把 ChatGPT、Claude 网页版的分享链接存到本地：Markdown、网页或纯文本（只下载，不能还原）</em></div></div>
+        <div class="acts"><button class="btn" id="weOpenDir">打开导出文件夹</button></div>
+      </div>
+      <div class="panel we-in">
+        <div class="we-sites"><span class="we-site" id="weGpt"><i></i>ChatGPT<small>chatgpt.com/share/…</small></span><span class="we-site" id="weCl"><i></i>Claude<small>claude.ai/share/…</small></span></div>
+        <div class="we-row">
+          <label class="we-url"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+            <input id="weUrl" placeholder="粘贴分享链接，例如 https://chatgpt.com/share/… 或 https://claude.ai/share/…" spellcheck="false"></label>
+          <div class="we-fmt" id="weFmt" title="导出成什么格式（原始数据 .json 每次都会另存一份）"><button data-f="md" class="on">Markdown<small>.md</small></button><button data-f="html">网页<small>.html · 可打印成 PDF</small></button><button data-f="txt">纯文本<small>.txt</small></button></div>
+          <button class="btn primary" id="weGo" disabled>⤓ 导出</button>
+        </div>
+        <div class="we-st" id="weSt">在 ChatGPT 或 Claude 网页上点「分享」→「复制链接」，粘贴到这里。只能导出公开的分享链接。</div>
+        <div class="bar we-bar"><i id="weBar" style="width:0"></i></div>
+      </div>
+      <div class="we-grid">
+        <div class="panel table we-table">
+          <div class="ph"><b>已导出</b><span>// EXPORTS</span><div class="r"><span class="pill" id="weCount">—</span></div></div>
+          <div class="thead we"><span>标题 TITLE</span><span>来源</span><span>消息</span><span>导出时间</span><span></span></div>
+          <div class="tbody" id="weBody"></div>
+        </div>
+        <div class="panel we-pv"><div class="ph"><b>预览</b><span>// PREVIEW</span></div>
+          <div class="we-pvb" id="wePv"><div class="empty">选中左边的一条，这里显示开头几条消息。</div></div></div>
+      </div>
+    </section>
+
+    <!-- 05 跨设备迁移 -->
+    <section class="view" id="v-migrate">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="局域网同步">局域网同步</h1>
+          <div class="sub">LAN SYNC · <em>同一个网络里的两台电脑：在要接着用的那台上，把另一台的最新备份拿过来</em></div></div>
+        <div class="acts mg-head">
+          <div class="devsel"><span><small id="selRoleL">SOURCE</small><b id="selL">本机</b></span>
+            <button id="swapBtn" title="方向：从另一台拿到这台" style="pointer-events:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg></button>
+            <span><small id="selRoleR">TARGET</small><b id="selR">另一台电脑</b></span></div>
+          <button class="btn primary" id="mgGo" disabled>先选一台电脑</button>
+        </div>
+      </div>
+      <div class="panel mg-stage" id="mgStage">
+        <div class="mg-status">STATUS <b id="mgStatus">待命 · STANDBY</b></div>
+        <div class="mg-tag"><i class="dot amber" id="lnDot"></i><span id="lnTag">允许其他电脑来同步</span><button class="tg-sw" id="lnSw" title="打开后，配对过的电脑可以来拿这台的备份"></button></div>
+        <svg id="mgSvg" viewBox="0 0 1300 470" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="gArc" x1="0" x2="1"><stop offset="0" stop-color="#3ce8ff"/><stop offset=".5" stop-color="#7d8bff"/><stop offset="1" stop-color="#a46bff"/></linearGradient>
+            <filter id="fGlow" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+            <linearGradient id="gFade" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".14" stop-color="#fff"/><stop offset=".86" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+            <mask id="mFade" maskUnits="userSpaceOnUse" x="0" y="-100" width="1300" height="600"><rect x="200" y="-100" width="900" height="600" fill="url(#gFade)"/></mask>
+            <linearGradient id="gScreen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b2742"/><stop offset="1" stop-color="#05101c"/></linearGradient>
+            <linearGradient id="gScan" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3ce8ff" stop-opacity="0"/><stop offset="1" stop-color="#3ce8ff" stop-opacity=".55"/></linearGradient>
+            <radialGradient id="gFlare"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#3ce8ff"/><stop offset="1" stop-color="#3ce8ff" stop-opacity="0"/></radialGradient>
+            <path id="arcA"/><path id="arcB"/><path id="arcC"/>
+          </defs>
+          <g class="floor" id="floor"></g>
+          <g class="ped" transform="translate(210 390) scale(.8)"><ellipse class="p1" rx="160" ry="26"/><ellipse class="p2" rx="124" ry="19"/><ellipse class="p3" rx="92" ry="13"/></g>
+          <g class="ped" transform="translate(1090 398) scale(.8)"><ellipse class="p1" rx="160" ry="26"/><ellipse class="p2" rx="124" ry="19"/><ellipse class="p3" rx="92" ry="13"/></g>
+          <g id="arcs">
+            <use href="#arcB" class="arc-thin"/><use href="#arcC" class="arc-thin"/>
+            <use href="#arcA" class="arc-glow" filter="url(#fGlow)"/>
+            <use href="#arcA" class="arc-base"/>
+            <use href="#arcA" class="arc-dash" id="arcDash"/>
+            <g mask="url(#mFade)">
+              <text class="code c1" dy="-6"><textPath href="#arcA" id="tpA"></textPath></text>
+              <text class="code c2" dy="-4"><textPath href="#arcB" id="tpB"></textPath></text>
+              <text class="code c3" dy="-4"><textPath href="#arcC" id="tpC"></textPath></text>
+              <text class="code c1" dy="14" style="font-size:10px"><textPath href="#arcA" id="tpD"></textPath></text>
+            </g>
+          </g>
+          <g class="dev" id="devL" transform="translate(210 365) scale(.82) translate(-210 -365)">
+            <rect x="118" y="230" width="184" height="114" rx="7" class="frame"/>
+            <rect x="126" y="238" width="168" height="98" rx="2" fill="url(#gScreen)"/>
+            <g id="rowsL"></g>
+            <path d="M96 344 H324 L344 360 Q345 365 339 365 H81 Q75 365 76 360 Z" class="frame"/>
+            <rect x="188" y="345" width="44" height="3.5" rx="1.7" fill="#3ce8ff" opacity=".5"/>
+          </g>
+          <g class="dev" id="devR" transform="translate(1090 386) scale(.82) translate(-1090 -386)">
+            <rect x="996" y="214" width="188" height="118" rx="7" class="frame"/>
+            <rect x="1004" y="222" width="172" height="102" rx="2" fill="url(#gScreen)"/>
+            <g id="rowsR"></g>
+            <path d="M1078 332 L1072 350 H1108 L1102 332" class="frame"/>
+            <rect x="1026" y="356" width="128" height="30" rx="8" class="frame"/>
+            <circle cx="1042" cy="371" r="2.2" class="led"/>
+          </g>
+          <circle id="emit" cx="210" cy="248" r="14" fill="url(#gFlare)" opacity=".45"/>
+          <circle id="recv" cx="1090" cy="239" r="14" fill="url(#gFlare)" opacity=".45"/>
+          <text x="210" y="436" text-anchor="middle" class="devname" id="nameL">本机</text>
+          <text x="210" y="456" text-anchor="middle" class="devrole" id="roleL" fill="#3ce8ff">SOURCE · 源设备</text>
+          <text x="1090" y="440" text-anchor="middle" class="devname" id="nameR">另一台电脑</text>
+          <text x="1090" y="460" text-anchor="middle" class="devrole" id="roleR" fill="#a46bff">TARGET · 目标设备</text>
+        </svg>
+        <div class="mg-lan" id="mgLan">
+          <div class="ln-me"><div><b id="lnMe">这台电脑</b><span id="lnAddr">没有打开「允许其他电脑来同步」</span></div><button class="btn sm" id="lnPairBtn">配对新电脑</button></div>
+          <div class="ln-list" id="lnPeers"></div>
+          <div class="ln-acts"><button class="btn sm" id="lnScan">⟳ 搜索附近的电脑</button><button class="btn sm" id="lnManual">输入地址配对</button></div>
+        </div>
+      </div>
+      <div class="chan" id="chan"></div>
+    </section>
+
+    <!-- 06 备份档案 -->
+    <section class="view" id="v-archive">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="备份档案">备份档案</h1>
+          <div class="sub">SESSION ARCHIVE · <em id="arSub">—</em></div></div>
+        <div class="ar-tools">
+          <div class="chips" id="arChips"></div>
+          <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="arQ" placeholder="搜索会话标题、项目…"></label>
+        </div>
+      </div>
+      <div class="ar-wrap" id="arWrap">
+        <div class="panel table">
+          <div class="thead"><span>会话 SESSION</span><span>项目 PROJECT</span><span>账号 FROM</span><span>正文</span><span>最后活动</span><span>模型</span><span>状态 STATUS</span></div>
+          <div class="tbody" id="arBody"></div>
+        </div>
+        <div class="panel drawer" id="drawer"><div class="ph"><b>会话详情</b><span>// DETAIL</span><div class="r"><button class="btn sm" id="drClose">✕</button></div></div>
+          <div class="dr-b" id="drB"></div></div>
+      </div>
+    </section>
+
+    <!-- 07 备份记录 -->
+    <section class="view" id="v-timeline">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="备份记录">备份记录</h1>
+          <div class="sub">BACKUP TIMELINE · <em>每一次备份、恢复都留档</em></div></div>
+        <div class="acts"><span class="pill" id="tlPill">—</span></div>
+      </div>
+      <div class="tl-grid">
+        <div class="panel chart" id="chart"><div class="ph"><b>每日备份量</b><span>// DAILY VOLUME · MB</span><div class="r"><em class="live">30 DAYS</em></div></div>
+          <svg id="chartSvg"></svg><div class="tip" id="tip"></div></div>
+        <div class="panel tlist"><div class="ph"><b>操作记录</b><span>// LOG</span></div>
+          <div class="tl-b" id="tlB"></div></div>
+      </div>
+    </section>
+
+    <!-- 08 安全中心 -->
+    <section class="view" id="v-security">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="安全中心">安全中心</h1>
+          <div class="sub">SECURITY CENTER · <em>每一次恢复都可以撤销</em></div></div>
+      </div>
+      <div class="sc-grid">
+        <div class="panel shield">
+          <svg viewBox="0 0 330 330">
+            <defs>
+              <linearGradient id="gSh" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35ffb4"/><stop offset="1" stop-color="#3ce8ff"/></linearGradient>
+              <pattern id="hex" width="14" height="24" patternUnits="userSpaceOnUse"><path d="M7 0 L14 4 L14 12 L7 16 L0 12 L0 4 Z M7 16 L7 24" fill="none" stroke="#35ffb4" stroke-opacity=".18" stroke-width=".8"/></pattern>
+              <clipPath id="shClip"><path d="M165 62 L250 94 V160 C250 210 214 252 165 266 C116 252 80 210 80 160 V94 Z"/></clipPath>
+              <linearGradient id="gBeam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35ffb4" stop-opacity="0"/><stop offset=".5" stop-color="#35ffb4" stop-opacity=".45"/><stop offset="1" stop-color="#35ffb4" stop-opacity="0"/></linearGradient>
+            </defs>
+            <g class="sr1"><circle cx="165" cy="165" r="150" fill="none" stroke="#35ffb4" stroke-opacity=".35" stroke-dasharray="2 8"/></g>
+            <g class="sr2"><circle cx="165" cy="165" r="132" fill="none" stroke="#3ce8ff" stroke-opacity=".5" stroke-width="1.5" stroke-dasharray="90 30 6 30"/></g>
+            <circle cx="165" cy="165" r="116" fill="none" stroke="#35ffb4" stroke-opacity=".12"/>
+            <path d="M165 62 L250 94 V160 C250 210 214 252 165 266 C116 252 80 210 80 160 V94 Z" fill="rgba(53,255,180,.07)" stroke="url(#gSh)" stroke-width="2.5" style="filter:drop-shadow(0 0 12px rgba(53,255,180,.7))"/>
+            <g clip-path="url(#shClip)"><rect x="70" y="55" width="190" height="220" fill="url(#hex)"/><rect class="beam" x="70" y="140" width="190" height="40" fill="url(#gBeam)"/></g>
+            <path d="M133 165 L157 189 L200 142" fill="none" stroke="#35ffb4" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" style="filter:drop-shadow(0 0 10px #35ffb4)"/>
+          </svg>
+          <h2>全面防护中</h2><p>ZERO DELETE · FULL ROLLBACK</p>
+        </div>
+        <div class="sc-r">
+          <div class="guar">
+            <div class="panel g"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M3 3l18 18"/></svg></div>
+              <div><b>零删除</b><span>备份只增不减；恢复只补上缺的、更新旧的，从不删除你电脑上的文件。</span></div></div>
+            <div class="panel g"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12H4z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg></div>
+              <div><b>替换前存档</b><span>任何文件被更新之前，原文件先完整存进恢复记录。</span></div></div>
+            <div class="panel g"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></div>
+              <div><b>一键撤销</b><span>每次恢复都有清单：新建了什么、替换了什么，随时可以回到之前。</span></div></div>
+            <div class="panel g"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+              <div><b>原账号只读</b><span>以前用过的账号，列表一个字节都不改；Claude 运行时不写入。</span></div></div>
+          </div>
+          <div class="panel rr"><div class="ph"><b>恢复记录</b><span>// RESTORE POINTS</span></div>
+            <div class="rr-b" id="rrB"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 09 设置 -->
+    <section class="view" id="v-settings">
+      <div class="vh">
+        <div><h1 class="glitch" data-text="设置">设置</h1>
+          <div class="sub">PREFERENCES · <em>一次设好，之后不用再管</em></div></div>
+      </div>
+      <div class="st-grid">
+        <div class="panel"><div class="ph"><b>备份</b><span>// BACKUP</span></div>
+          <div class="st-p">
+            <div class="opt wide"><div><b>备份库位置</b><span>换电脑时把这个文件夹拷过去，或用局域网迁移</span></div>
+              <div class="ctl row"><div class="ctl path" id="dataDir">—</div><button class="btn sm" id="dataDirOpen">打开</button><button class="btn sm" id="dataDirPick">更改…</button></div></div>
+            <div class="opt"><div><b>Claude 聊天保留期</b><span id="keepS">超过保留期的旧会话，Claude 会自动清理本机的聊天正文；备份里的不受影响</span></div><div class="ctl val" id="keepV">—</div></div>
+            <div class="opt"><div><b>当前账号判断</b><span id="howS">按 Claude 最近一次使用的数据判断</span></div><div class="ctl val" id="howV">—</div></div>
+          </div></div>
+        <div class="panel"><div class="ph"><b>界面</b><span>// INTERFACE</span></div>
+          <div class="st-p">
+            <div class="opt"><div><b>音效</b><span>操作提示音与完成音</span></div><div class="ctl"><button class="tg-sw on" id="sfxSw"></button></div></div>
+            <div class="opt"><div><b>背景粒子</b><span>关闭可降低耗电</span></div><div class="ctl"><button class="tg-sw on" id="bgSw"></button></div></div>
+            <div class="opt"><div><b>启动动画</b><span>每次打开时播放</span></div><div class="ctl"><button class="tg-sw on" id="bootSw"></button></div></div>
+            <div class="opt"><div><b>版本</b><span>会话方舟 · SESSION ARK</span></div><div class="ctl path" id="verV">—</div></div>
+          </div></div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="status">
+    <div class="st-l" id="stL"><i class="dot pulse"></i>正在读取备份库</div>
+    <div class="ticker"><div class="track" id="ticker"></div></div>
+    <div class="st-r"><button id="sfxBtn" class="on">♪ 音效 开</button><span id="verS">SESSION ARK</span></div>
+  </footer>
+  <div id="toasts"></div>
+  <div id="modal"><div class="panel mdl"><div class="ph"><b id="mT">—</b><span id="mS"></span></div><div class="mb" id="mB"></div><div class="ma" id="mA"></div></div></div>
+</div></div>
+
+<!-- 启动画面 -->
+<div id="boot">
+  <svg viewBox="0 0 150 150" fill="none">
+    <circle class="br1" cx="75" cy="75" r="70" stroke="#3ce8ff" stroke-width="2"/>
+    <circle class="br2" cx="75" cy="75" r="46" stroke="#a46bff" stroke-width="2"/>
+    <path class="br3" d="M20 102 Q75 10 130 102" stroke="#3ce8ff" stroke-width="2.5" stroke-linecap="round"/>
+    <circle class="bd" cx="75" cy="75" r="9" fill="#3ce8ff" style="filter:drop-shadow(0 0 14px #3ce8ff)"/>
+  </svg>
+  <h1>会话方舟</h1>
+  <div class="bs" id="bootVer">SESSION ARK</div>
+  <div id="bootlog"></div>
+  <div id="bootbar"><i></i></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
