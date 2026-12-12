@@ -1,4 +1,4 @@
-Required Notice: Copyright (c) 2026 QiuQiu0312 (https://github.com/QiuQiu0312/session-ark)
+Required Notice: Copyright (c) 2026 QiuEcho (https://github.com/QiuEcho/session-ark)
 
 # PolyForm Noncommercial License 1.0.0
 

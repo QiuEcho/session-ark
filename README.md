@@ -4,7 +4,7 @@
 
 Claude 桌面版、Codex 的会话备份工具：一键备份，换账号、换电脑后一键同步，接着聊。Mac 和 Windows 都能用。
 
-**只想用软件**：到下载页下载安装包 → **[session-ark-download](https://github.com/QiuQiu0312/session-ark-download)**
+**只想用软件**：到下载页下载安装包 → **[session-ark-download](https://github.com/QiuEcho/session-ark-download)**
 
 这里是会话方舟的源代码，公开出来是为了让大家能看清楚它对你的数据做了什么、自己动手维护。**允许个人、非商业使用，禁止商用**（见下面「许可」）。
 
