@@ -1,11 +1,13 @@
 'use strict';
 // 局域网同步：同一个 Wi-Fi 里的两台电脑，配对一次以后，在要接着用的那台上点「从另一台同步」，
 // 就把另一台的最新备份拿过来，合进这台的备份库（之后再同步到这台的 Claude、Codex）。
+// 可以只拿一部分：只要 Claude 或只要 Codex，或者只要某几个项目、某几条对话（2 版起）。
 //
 // 安全约定：
 //   - 只有打开「允许其他电脑来同步」时才监听网络；关掉立即停止。
-//   - 第一次要配对：对方屏幕上显示 8 位配对码，在这台输入。配对码只用来交换一把随机的长期钥匙；
-//     输错 5 次这个配对码就作废。配对码本身不在网络上传。
+//   - 第一次要配对：对方屏幕上显示 4 位数字的配对码，在这台输入。配对码只用来交换一把随机的长期钥匙；
+//     配对过程用 SPAKE2（见 pake.js）：配对码本身不在网络上传，旁人录下网络数据也试不出配对码；
+//     一个配对码最多让人试 5 次，然后作废。
 //   - 之后每个请求、每块数据都用这把钥匙加密（AES-256-GCM），带时间和一次性编号，防止被重放。
 //   - 只读对方的备份库；对方电脑上除了先给自己做一次备份，不改任何东西。
 //   - 这个文件不依赖 Electron（主进程把需要的功能传进来），可以单独测试。
@@ -16,11 +18,13 @@ const crypto = require('crypto');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const pake = require('./pake');
 
 const DISC_PORT = 47816;
-const PROTO = 1;
+// 2：配对改用 4 位数字 + SPAKE2；能挑着传（select、keep）；回应按块切开发（1 版的清单太大时会报「数据块太大」）
+const PROTO = 2;
 const CHUNK = 1 << 20;
-const CODE_CHARS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // 去掉了容易看错的 0 O 1 I L
+const API_FRAME_MAX = 64 << 20; // 收 /api 回应时一块最多多大（1 版的对方会把整个清单放进一块）
 const PAIR_TTL = 10 * 60 * 1000;
 const PAIR_TRIES = 5;
 const CLOCK_SKEW = 10 * 60 * 1000;
@@ -52,8 +56,20 @@ const frame = (key, i, last, chunk) => {
   const head = Buffer.alloc(4); head.writeUInt32BE(box.length);
   return Buffer.concat([head, box]);
 };
+/** 一段数据切成不超过 CHUNK 的加密块（最后一块带「结束」标记）。 */
+function frames(key, data) {
+  const out = [];
+  let off = 0, i = 0;
+  for (;;) {
+    const piece = data.subarray(off, off + CHUNK);
+    off += piece.length;
+    const last = off >= data.length;
+    out.push(frame(key, i++, last, piece));
+    if (last) return out;
+  }
+}
 /** 从一个流里按顺序读出加密块，交给 onChunk；最后一块必须带「结束」标记，不然算传输中断。 */
-function readFrames(stream, key, onChunk) {
+function readFrames(stream, key, onChunk, maxFrame = CHUNK + 64) {
   return new Promise((resolve, reject) => {
     let buf = Buffer.alloc(0), i = 0, ended = false;
     stream.on('data', d => {
@@ -62,7 +78,7 @@ function readFrames(stream, key, onChunk) {
       try {
         while (buf.length >= 4) {
           const n = buf.readUInt32BE(0);
-          if (n > CHUNK + 64) throw new LanError('数据块太大', 'BAD_DATA');
+          if (n > maxFrame) throw new LanError('数据块太大', 'BAD_DATA');
           if (buf.length < 4 + n) break;
           const box = buf.subarray(4, 4 + n);
           buf = buf.subarray(4 + n);
@@ -79,21 +95,20 @@ function readFrames(stream, key, onChunk) {
   });
 }
 
-function newCode() {
-  let s = '';
-  for (const b of crypto.randomBytes(8)) s += CODE_CHARS[b % CODE_CHARS.length];
-  return `${s.slice(0, 4)}-${s.slice(4)}`;
-}
-const normCode = c => String(c || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
-const codeKey = (code, salt) => crypto.scryptSync(normCode(code), Buffer.from(salt, 'hex'), 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
-const hmac = (key, ...parts) => crypto.createHmac('sha256', key).update(parts.join('|')).digest('hex');
+/** 4 位数字的配对码。 */
+const newCode = () => String(crypto.randomInt(0, 10000)).padStart(4, '0');
+/** 只留数字（全角数字也认，输入法打出来的也行）。 */
+const normCode = c => String(c || '').replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).replace(/[^0-9]/g, '');
 const sameHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** 本机的局域网地址（IPv4，不含回环）。 */
+/** 本机的局域网地址（IPv4，不含回环）。
+ *  不要 198.18.x.x / 198.19.x.x（代理软件开「增强模式」时的虚拟网卡）和 169.254.x.x（没拿到地址时系统自己给的）：
+ *  别的电脑连不上这些地址，列出来只会让人填错。 */
+const skipAddr = ip => /^198\.1[89]\./.test(ip) || /^169\.254\./.test(ip);
 function addresses() {
   const out = [];
   for (const list of Object.values(os.networkInterfaces())) {
-    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(a);
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal && !skipAddr(a.address)) out.push(a);
   }
   return out;
 }
@@ -111,10 +126,11 @@ function safeRel(rel) {
 class Lan {
   /**
    * opts:
-   *   id, name            本机的编号和名字
+   *   id, name, kind      本机的编号、名字、是笔记本还是台式机（laptop / desktop，界面画图用）
    *   peers()             已配对的电脑 {id: {name, key(base64), host, port}}
    *   savePeer(id, info)  记住配对结果
-   *   prepare(peer)       对方请求同步：先给自己做一次备份，返回要发的文件清单 {parts: {codex: [[rel,size,mtimeMs]], claude: [...]}, info}
+   *   prepare(peer)       对方请求同步：先给自己做一次备份，返回要发的文件清单 {files: {codex: [[rel,size,mtimeMs]], claude: [...]}, catalog, …}
+   *   select(peer, sel)   对方挑好了要哪些（2 版起）：返回只含这些的清单 {files, keep}
    *   fileOf(part, rel)   清单里某个文件在本机的位置（不在清单里就返回 null）
    *   finish(peer)        对方拿完了（或放弃了）
    *   onEvent(ev)         告诉界面发生了什么（有电脑来配对、来同步等）
@@ -122,7 +138,7 @@ class Lan {
   constructor(opts) {
     this.o = opts;
     this.server = null; this.udp = null; this.port = 0;
-    this.pairing = null; // {code, salt, expires, tries}
+    this.pairing = null; // {code, salt, expires, tries, pending: Map(nonce → 等第二步确认的配对)}
     this.nonces = new Map();
     this.serving = null; // {peer, files: Map}
   }
@@ -143,7 +159,7 @@ class Lan {
     this.udp.on('message', (msg, r) => {
       let q; try { q = JSON.parse(String(msg)); } catch { return; }
       if (!q || q.t !== 'ark?' || q.id === this.o.id) return;
-      const reply = Buffer.from(JSON.stringify({ t: 'ark!', v: PROTO, id: this.o.id, name: this.o.name, port: this.port, pairing: !!this.activePairing() }));
+      const reply = Buffer.from(JSON.stringify({ t: 'ark!', v: PROTO, id: this.o.id, name: this.o.name, port: this.port, pairing: !!this.activePairing(), kind: this.o.kind || '' }));
       this.udp.send(reply, r.port, r.address);
     });
     this.udp.on('error', () => { /* 端口被占用之类：发现不了，但手动输入地址还能用 */ });
@@ -161,8 +177,8 @@ class Lan {
 
   /** 开始一次配对：返回要显示给用户的配对码（10 分钟内有效）。 */
   beginPairing() {
-    this.pairing = { code: this.o.fixedCode || newCode(), // fixedCode 只给开发自测用（沙盒）
-      salt: crypto.randomBytes(16).toString('hex'), expires: Date.now() + PAIR_TTL, tries: 0 };
+    this.pairing = { code: normCode(this.o.fixedCode) || newCode(), // fixedCode 只给开发自测用（沙盒）
+      salt: crypto.randomBytes(16).toString('hex'), expires: Date.now() + PAIR_TTL, tries: 0, pending: new Map() };
     return { code: this.pairing.code, expires: this.pairing.expires };
   }
   cancelPairing() { this.pairing = null; }
@@ -177,9 +193,10 @@ class Lan {
     if (url === '/ping') {
       await body(req, 4096);
       const p = this.activePairing();
-      return json(res, { t: 'ark!', v: PROTO, id: this.o.id, name: this.o.name, pairSalt: p ? p.salt : null });
+      return json(res, { t: 'ark!', v: PROTO, id: this.o.id, name: this.o.name, kind: this.o.kind || '', pairSalt: p ? p.salt : null });
     }
     if (url === '/pair') return this.handlePair(req, res);
+    if (url === '/pair2') return this.handlePair2(req, res);
     if (url !== '/api' && url !== '/file') throw new LanError('不支持', 'BAD_REQ');
     // 已配对的电脑：先认人
     const from = String(req.headers['x-ark-from'] || '');
@@ -195,24 +212,37 @@ class Lan {
     const longKey = Buffer.from(peer.key, 'base64');
     const kReq = hkdf(longKey, Buffer.from(nonce, 'hex'), 'req'), kRes = hkdf(longKey, Buffer.from(nonce, 'hex'), 'res');
     let msg;
-    try { msg = JSON.parse(String(unseal(kReq, await body(req, 1 << 20), `${url}|${time}|${from}`))); }
+    try { msg = JSON.parse(String(unseal(kReq, await body(req, 16 << 20), `${url}|${time}|${from}`))); }
     catch { throw new LanError('认不出这台电脑（可能要重新配对）。', 'AUTH'); }
     const who = { id: from, name: peer.name };
     if (url === '/api') {
       let out;
-      if (msg.op === 'hello') out = { id: this.o.id, name: this.o.name, v: PROTO, app: this.o.version || '' };
+      if (msg.op === 'hello') out = { id: this.o.id, name: this.o.name, v: PROTO, app: this.o.version || '', kind: this.o.kind || '' };
       else if (msg.op === 'prepare') {
         if (this.o.onEvent) this.o.onEvent({ type: 'serving', peer: who });
         const list = await this.o.prepare(who);
         this.serving = { peer: who, at: Date.now() };
         out = list;
+      } else if (msg.op === 'keep') {
+        // 对方还在挑要哪些：告诉这台别急着结束
+        const mine = !!(this.serving && this.serving.peer.id === from);
+        if (mine) this.serving.at = Date.now();
+        out = { ok: mine };
+      } else if (msg.op === 'select') {
+        if (!this.serving || this.serving.peer.id !== from) throw new LanError('请先开始同步。', 'BAD_REQ');
+        this.serving.at = Date.now();
+        out = await this.o.select(who, msg.sel && typeof msg.sel === 'object' ? msg.sel : {});
+        if (this.serving) this.serving.at = Date.now();
       } else if (msg.op === 'finish') {
-        if (this.serving && this.serving.peer.id === from) { this.serving = null; await this.o.finish(who); }
-        if (this.o.onEvent) this.o.onEvent({ type: 'served', peer: who, ok: !!msg.ok });
+        // 「发送完成 / 对方取消了」由 finish 告诉界面（只说一次）
+        if (this.serving && this.serving.peer.id === from) { this.serving = null; await this.o.finish(who, !!msg.ok); }
         out = { ok: true };
       } else throw new LanError('不支持', 'BAD_REQ');
       res.writeHead(200, { 'content-type': 'application/octet-stream' });
-      res.end(frame(kRes, 0, true, Buffer.from(JSON.stringify(out))));
+      // 清单可能有好几 MB：切成一块块发（1 版整个放进一块，超过 1MB 对方就收不了）
+      const parts = frames(kRes, Buffer.from(JSON.stringify(out)));
+      for (const p of parts.slice(0, -1)) res.write(p);
+      res.end(parts[parts.length - 1]);
       return;
     }
     // /file：把清单里的一个文件加密发过去
@@ -232,23 +262,44 @@ class Lan {
     });
   }
 
+  /** 配对第一步（显示配对码的这台）：用配对码做 SPAKE2，回自己的那一半和「我知道配对码」的证明。 */
   async handlePair(req, res) {
-    const q = JSON.parse(String(await body(req, 4096)));
+    let q;
+    try { q = JSON.parse(String(await body(req, 8192))); } catch { throw new LanError('请求不对', 'BAD_REQ'); }
     const p = this.activePairing();
     if (!p) throw new LanError('对方现在没有在配对。请在那台电脑上点「配对新电脑」，再输入它显示的配对码。', 'NO_PAIRING');
-    if (!q || typeof q.id !== 'string' || !/^[0-9a-f]{32}$/.test(String(q.nonce || ''))) throw new LanError('请求不对', 'BAD_REQ');
-    p.tries++;
-    const k = codeKey(p.code, p.salt);
-    if (!sameHex(q.proof, hmac(k, 'B', q.id, q.nonce))) {
-      if (p.tries >= PAIR_TRIES) this.pairing = null;
-      throw new LanError(p.tries >= PAIR_TRIES ? '配对码输错太多次，这个配对码已经作废。请在那台电脑上重新点「配对新电脑」。' : '配对码不对。', 'BAD_CODE');
+    if (!q || q.v !== PROTO || typeof q.msg !== 'string') throw new LanError('两台电脑上的会话方舟版本不一样（配对方式改过）。请把两台都更新到最新版再配对。', 'OLD_VERSION');
+    if (typeof q.id !== 'string' || !/^[0-9a-f]{32}$/.test(q.id) || !/^[0-9a-f]{32}$/.test(String(q.nonce || ''))) throw new LanError('请求不对', 'BAD_REQ');
+    // 每来一次都算一次尝试（这台不知道对方输得对不对，所以不管对错都算）；试满 5 次作废
+    if (p.tries >= PAIR_TRIES) {
+      this.pairing = null;
+      throw new LanError('配对码输错太多次，这个配对码已经作废。请在那台电脑上重新点「配对新电脑」。', 'NO_PAIRING');
     }
+    p.tries++;
+    const me = pake.start('B', p.code, p.salt);
+    let K;
+    try { K = pake.finish(me, q.msg); } catch { throw new LanError('请求不对', 'BAD_REQ'); }
+    const k = pake.keys({ idA: q.id, idB: this.o.id, salt: p.salt, nonce: q.nonce, msgA: q.msg, msgB: me.hex, K, w: me.w });
+    const name = String(q.name || '另一台电脑').slice(0, 80);
+    for (const [n, x] of p.pending) if (Date.now() - x.at > 60000) p.pending.delete(n);
+    p.pending.set(q.nonce, { id: q.id, name, k, at: Date.now() });
+    json(res, { v: PROTO, id: this.o.id, name: this.o.name, msg: me.hex, confirm: k.cB });
+  }
+
+  /** 配对第二步：对方证明它也知道配对码，这台才生成长期钥匙、记住对方，用这次的钥匙加密发过去。 */
+  async handlePair2(req, res) {
+    let q;
+    try { q = JSON.parse(String(await body(req, 4096))); } catch { throw new LanError('请求不对', 'BAD_REQ'); }
+    const p = this.activePairing();
+    const pend = p && q && p.pending.get(String(q.nonce || ''));
+    if (!pend || pend.id !== q.id || Date.now() - pend.at > 60000) throw new LanError('对方现在没有在配对。请在那台电脑上点「配对新电脑」，再输入它显示的配对码。', 'NO_PAIRING');
+    p.pending.delete(q.nonce);
+    if (!sameHex(q.confirm, pend.k.cA)) throw new LanError('配对码不对。', 'BAD_CODE');
     this.pairing = null; // 一个配对码只能用一次
     const longKey = crypto.randomBytes(32);
-    const name = String(q.name || '另一台电脑').slice(0, 80);
-    await this.o.savePeer(q.id, { name, key: longKey.toString('base64'), pairedAt: Date.now() });
-    if (this.o.onEvent) this.o.onEvent({ type: 'paired', peer: { id: q.id, name } });
-    json(res, { id: this.o.id, name: this.o.name, box: seal(k, longKey, `pair|${q.id}|${q.nonce}`).toString('base64'), proof: hmac(k, 'A', this.o.id, q.nonce) });
+    await this.o.savePeer(pend.id, { name: pend.name, key: longKey.toString('base64'), pairedAt: Date.now() });
+    if (this.o.onEvent) this.o.onEvent({ type: 'paired', peer: { id: pend.id, name: pend.name } });
+    json(res, { id: this.o.id, name: this.o.name, box: seal(pend.k.Ke, longKey, `pair|${pend.id}|${q.nonce}`).toString('base64') });
   }
 
   /** 对方拿到一半不来了：过一会儿自动结束，免得这台一直被占着。 */
@@ -270,7 +321,7 @@ class Lan {
       const done = () => { try { s.close(); } catch { /* */ } resolve([...found.values()]); };
       s.on('message', (msg, r) => {
         let a; try { a = JSON.parse(String(msg)); } catch { return; }
-        if (a && a.t === 'ark!' && a.id && a.id !== this.o.id) found.set(a.id, { id: a.id, name: String(a.name || ''), host: r.address, port: a.port, pairing: !!a.pairing, v: a.v });
+        if (a && a.t === 'ark!' && a.id && a.id !== this.o.id) found.set(a.id, { id: a.id, name: String(a.name || ''), host: r.address, port: a.port, pairing: !!a.pairing, v: a.v, kind: a.kind === 'laptop' || a.kind === 'desktop' ? a.kind : '' });
       });
       s.on('error', done);
       s.bind(0, () => {
@@ -288,27 +339,35 @@ class Lan {
 
   /** 输入对方显示的配对码，完成配对。 */
   async pair(host, port, code) {
+    const c = normCode(code);
+    if (!/^\d{4}$/.test(c)) throw new LanError('配对码是 4 位数字。', 'BAD_CODE');
     const info = await this.ping(host, port);
+    if (!(Number(info.v) >= PROTO)) throw new LanError('那台电脑上的会话方舟版本太旧，请先把它也更新到最新版再配对。', 'OLD_VERSION');
     if (!info.pairSalt) throw new LanError('对方现在没有在配对。请在那台电脑上点「配对新电脑」。', 'NO_PAIRING');
-    const k = codeKey(code, info.pairSalt);
     const nonce = crypto.randomBytes(16).toString('hex');
-    let r;
-    try { r = JSON.parse(String(await request(host, port, '/pair', JSON.stringify({ id: this.o.id, name: this.o.name, nonce, proof: hmac(k, 'B', this.o.id, nonce) }), {}, 15000))); }
-    catch (e) { throw e; }
-    if (!sameHex(r.proof, hmac(k, 'A', r.id, nonce))) throw new LanError('对方的回应对不上，可能不是你的电脑。没有配对。', 'BAD_PEER');
-    const longKey = unseal(k, Buffer.from(r.box, 'base64'), `pair|${this.o.id}|${nonce}`);
-    const name = String(r.name || '另一台电脑').slice(0, 80);
-    await this.o.savePeer(r.id, { name, key: longKey.toString('base64'), host, port, pairedAt: Date.now() });
-    return { id: r.id, name };
+    const me = pake.start('A', c, info.pairSalt);
+    const r1 = JSON.parse(String(await request(host, port, '/pair', JSON.stringify({ v: PROTO, id: this.o.id, name: this.o.name, nonce, msg: me.hex }), {}, 15000)));
+    if (!r1 || typeof r1.id !== 'string' || r1.id !== info.id) throw new LanError('对方的回应对不上，可能不是你的电脑。没有配对。', 'BAD_PEER');
+    let K;
+    try { K = pake.finish(me, r1.msg); } catch { throw new LanError('对方的回应对不上，可能不是你的电脑。没有配对。', 'BAD_PEER'); }
+    const k = pake.keys({ idA: this.o.id, idB: r1.id, salt: info.pairSalt, nonce, msgA: me.hex, msgB: r1.msg, K, w: me.w });
+    // 对方证明不了它知道同一个配对码：多半是输错了（也可能是冒充的电脑）
+    if (!sameHex(r1.confirm, k.cB)) throw new LanError('配对码不对。', 'BAD_CODE');
+    const r2 = JSON.parse(String(await request(host, port, '/pair2', JSON.stringify({ id: this.o.id, nonce, confirm: k.cA }), {}, 15000)));
+    if (!r2 || r2.id !== r1.id) throw new LanError('对方的回应对不上，可能不是你的电脑。没有配对。', 'BAD_PEER');
+    const longKey = unseal(k.Ke, Buffer.from(String(r2.box || ''), 'base64'), `pair|${this.o.id}|${nonce}`);
+    const name = String(r1.name || '另一台电脑').slice(0, 80);
+    await this.o.savePeer(r1.id, { name, key: longKey.toString('base64'), host, port, pairedAt: Date.now() });
+    return { id: r1.id, name };
   }
 
   /** 给已配对的电脑发一个请求，拿回 JSON。 */
   async call(peer, op, extra = {}, timeout = 30000) {
     const { headers, payload, kRes } = this.signed(peer, '/api', { op, ...extra });
     const raw = await request(peer.host, peer.port, '/api', payload, headers, timeout, true);
-    let out = Buffer.alloc(0);
-    await readFrames(raw, kRes, c => { out = Buffer.concat([out, c]); });
-    return JSON.parse(String(out));
+    const parts = [];
+    await readFrames(raw, kRes, c => parts.push(c), API_FRAME_MAX);
+    return JSON.parse(String(Buffer.concat(parts)));
   }
 
   /** 下载一个文件到 dst（先写临时名，大小核对无误再改名）。 */
@@ -371,4 +430,4 @@ function request(host, port, url, payload, headers, timeout, stream = false) {
   });
 }
 
-module.exports = { Lan, LanError, addresses, safeRel, normCode, newCode, DISC_PORT, PROTO, _test: { seal, unseal, frame, readFrames } };
+module.exports = { Lan, LanError, addresses, safeRel, normCode, newCode, DISC_PORT, PROTO, _test: { seal, unseal, frame, frames, readFrames, CHUNK, skipAddr } };

@@ -1116,5 +1116,5 @@ async function undo(o, run) {
 
 module.exports = {
   resolve, backup, absorb, status, history, planRestore, applyRestore, undo, codexProcesses, machineId, DIRS, FILES,
-  dbItems, managed, threads, entries, treeSize, categories, CATEGORIES, CodexError, PART,
+  dbItems, managed, threads, entries, treeSize, categories, CATEGORIES, CodexError, PART, sql, rollKey, readable, scratchDir,
 };

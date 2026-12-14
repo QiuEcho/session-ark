@@ -23,6 +23,8 @@ const ALLOWED = {
   'main.js': [
     // 局域网收到的临时文件夹（名字里一定有 .codexbak-part，在备份库里，内容已经合进备份库）
     'if (staging.includes(CXK.PART) && fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });',
+    // 局域网被同步时，为对方另做的精简版文件（系统临时文件夹里、名字带 .codexbak-part，本工具自己建的）
+    'fs.rmSync(tmp, { recursive: true, force: true }); // 局域网：为对方另做的临时文件夹',
   ],
   'kernel/codex.js': [
     'if (exists(tmp)) fs.unlinkSync(tmp); // 只会是上面这个本工具自己建的临时文件',

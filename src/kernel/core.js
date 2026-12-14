@@ -905,7 +905,7 @@ module.exports = {
   CLOUD_FIELDS, SLACK, NoTarget,
   now, stamp, fmtMs, human,
   defaultPaths, resolve, appDirs, backupRoot, backupFolders, filePairs, listPairs,
-  activity, compare, mirror, collect, deletedIds, transcripts, sessionRows,
+  activity, compare, mirror, collect, deletedIds, deletedTimes, transcripts, sessionRows,
   lastAccount, currentTarget, claudeRunning, liveAccounts,
   backup, status, history, planRestore, summarize, applyRestore,
 };

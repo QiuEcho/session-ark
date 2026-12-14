@@ -3,6 +3,7 @@
 const { parentPort, workerData } = require('worker_threads');
 const K = require('./kernel/core');
 const CX = require('./kernel/codex');
+const M = require('./kernel/codexmerge');
 const fs = require('fs');
 const path = require('path');
 
@@ -49,14 +50,26 @@ async function run() {
       return CX.undo(opts, args.run);
     case 'codexRunning':
       return CX.codexProcesses(opts);
-    // ---- 局域网：收到的另一台电脑的备份（临时文件夹）合进这台的备份库 ----
+    // ---- 局域网（被同步的一方）：整理要发的清单和给对方挑选的目录；对方挑好以后另做只含挑中部分的文件（放在系统临时文件夹） ----
+    case 'lanList':
+      return require('./lansel').listAll(opts.dataDir);
+    case 'lanSelect':
+      return require('./lansel').select(opts.dataDir, args.sel, args.tmp);
+    // ---- 局域网（发起的一方）：收到的另一台电脑的备份（临时文件夹）合进这台的备份库 ----
     case 'lanAbsorb': {
+      if (!String(args.staging).includes(CX.PART)) throw new Error('内部错误：收到的数据要放在临时文件夹里。');
       const out = {};
       const cxv = path.join(args.staging, 'Codex');
-      if (fs.existsSync(path.join(cxv, 'manifest.json'))) out.codex = CX.absorb(opts, cxv, { from: args.from, onProgress: progress });
-      out.claude = K.absorb(opts, args.staging, progress);
-      // 备份库的 Claude 清单按合并后的内容重新生成（顺便备份一下这台的 Claude）
-      try { const b = K.backup(opts, progress); out.claudeSessions = b.sessions; } catch (e) { out.claudeBackupError = e.message; }
+      if (fs.existsSync(path.join(cxv, 'manifest.json'))) {
+        // 只要了一部分 Codex 会话：收到的库（临时拷贝）再按挑中的过滤一遍。对方做不出精简版、发了整份时靠这一步
+        if (args.keep) for (const rel of CX.dbItems(path.join(cxv, 'codex'))) M.keepOnly(CX.sql().DatabaseSync, path.join(cxv, 'codex', rel), args.keep);
+        out.codex = CX.absorb(opts, cxv, { from: args.from, onProgress: progress });
+      }
+      if (K.claudeParts(args.staging).length) {
+        out.claude = K.absorb(opts, args.staging, progress);
+        // 备份库的 Claude 清单按合并后的内容重新生成（顺便备份一下这台的 Claude）
+        try { const b = K.backup(opts, progress); out.claudeSessions = b.sessions; } catch (e) { out.claudeBackupError = e.message; }
+      }
       return out;
     }
     default:

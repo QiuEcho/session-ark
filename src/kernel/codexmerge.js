@@ -217,4 +217,201 @@ function rewritePaths(DatabaseSync, p, rewritePath) {
   } finally { db.close(); }
 }
 
-module.exports = { mergeDb, decide, clockOf, schemaVersion, dropThreads, rewritePaths, SKIP, LOCAL_HOST_ONLY };
+// ---------- 局域网「挑着传」：只要一部分会话 ----------
+
+/**
+ * 一张表按什么归属，返回：
+ *   {col, set:'t'}   按会话（threads.id、thread_spawn_edges.child_thread_id、thread_id 列；和 mergeDb 的规则一样，
+ *                    另外 turn_metadata 库的 turns.rollout 也是会话编号）
+ *   {col, set:'p'}   按项目（projects.id、project_id 列）
+ *   null             普通表
+ */
+function keyOf(name, cols) {
+  if (name === 'threads') return { col: 'id', set: 't' };
+  if (name === 'thread_spawn_edges' && cols.has('child_thread_id')) return { col: 'child_thread_id', set: 't' };
+  if (cols.has('thread_id')) return { col: 'thread_id', set: 't' };
+  if (name === 'projects') return { col: 'id', set: 'p' };
+  if (cols.has('project_id')) return { col: 'project_id', set: 'p' };
+  if (name === 'turns' && cols.has('rollout') && cols.has('turn_id')) return { col: 'rollout', set: 't' };
+  return null;
+}
+/**
+ * 每张表怎么筛：按会话/项目（见 keyOf），或者跟着它引用的上级表（外键只有一列、上级表要筛的，比如 facts → turns），
+ * 或者整张留着。返回 [{name, ddl, cols(可写的列), key, fk:{col, parent, pcol}}]，上级表排在前面。
+ */
+function plan(db, schema) {
+  const list = tables(db, schema).map(t => {
+    const info = db.prepare(`pragma ${schema}.table_xinfo(${q(t.name)})`).all();
+    const cols = info.filter(c => !c.hidden).map(c => c.name); // 生成列不能写
+    return { name: t.name, ddl: t.sql, cols, key: keyOf(t.name, new Set(info.map(c => c.name))), fk: null };
+  });
+  const byName = new Map(list.map(t => [t.name, t]));
+  const filtered = new Set(list.filter(t => t.key).map(t => t.name));
+  for (let pass = 0; pass < 4; pass++) {
+    for (const t of list) {
+      if (t.key || t.fk) continue;
+      const fks = db.prepare(`pragma ${schema}.foreign_key_list(${q(t.name)})`).all();
+      const groups = new Map();
+      for (const f of fks) { if (!groups.has(f.id)) groups.set(f.id, []); groups.get(f.id).push(f); }
+      for (const g of groups.values()) {
+        if (g.length !== 1 || !filtered.has(g[0].table) || !byName.has(g[0].table)) continue;
+        const parentCols = byName.get(g[0].table).cols;
+        const pcol = g[0].to || (byName.get(g[0].table).ddl && /integer\s+primary\s+key/i.test(byName.get(g[0].table).ddl) ? 'rowid' : null);
+        if (!pcol || (pcol !== 'rowid' && !parentCols.includes(pcol))) continue;
+        t.fk = { col: g[0].from, parent: g[0].table, pcol };
+        filtered.add(t.name);
+        break;
+      }
+    }
+  }
+  const order = [...list.filter(t => t.key), ...list.filter(t => !t.key && !t.fk), ...list.filter(t => t.fk)];
+  return order;
+}
+function keepTables(db, keep) {
+  db.exec('create temp table ark_kt(id text primary key); create temp table ark_kp(id text primary key);');
+  const it = db.prepare('insert or ignore into temp.ark_kt values (?)'), ip = db.prepare('insert or ignore into temp.ark_kp values (?)');
+  for (const id of keep.threads || []) it.run(String(id));
+  for (const id of keep.projects || []) ip.run(String(id));
+}
+/** 「这一行留下」的条件（用在 schema 这个库的表上；归属列是空的行也留下）。 */
+function keepWhere(t, schema) {
+  if (t.key) return `${q(t.key.col)} is null or lower(${q(t.key.col)}) in (select id from temp.ark_k${t.key.set})`;
+  if (t.fk) return `${q(t.fk.col)} is null or ${q(t.fk.col)} in (select ${t.fk.pcol === 'rowid' ? 'rowid' : q(t.fk.pcol)} from ${schema}.${q(t.fk.parent)})`;
+  return null;
+}
+
+/**
+ * 做一份只含 keep 里的会话、项目的新库 dst（src 只读打开，不改）。表结构、索引、触发器和原库一样；
+ * 按会话、项目归属的表只拷选中的行，跟着它们的子表只拷对得上的行，其他表整张拷。
+ * keep：{ threads: [会话 id], projects: [项目 id] }（小写）。
+ * 有看不懂的结构（虚拟表等）或出错时返回 false：调用方改发整份库（收的一方会再按 keep 过滤一遍）。
+ */
+function subsetDb(DatabaseSync, src, dst, keep) {
+  let db;
+  try {
+    db = new DatabaseSync(dst, { timeout: 30000, enableForeignKeyConstraints: false });
+    db.exec('pragma foreign_keys = off');
+    db.prepare('attach database ? as s').run(require('url').pathToFileURL(src).href + '?mode=ro'); // 只读：原库一个字节都不会改
+    const objs = db.prepare("select type, name, tbl_name, sql from s.sqlite_master where sql is not null order by rowid").all();
+    if (objs.some(o => /^\s*create\s+virtual\s+table/i.test(o.sql))) return false;
+    const order = plan(db, 's');
+    db.exec('begin');
+    try {
+      keepTables(db, keep);
+      for (const o of objs) if (o.type === 'table' && !/^sqlite_/i.test(o.name)) db.exec(o.sql);
+      for (const t of order) {
+        if (!t.cols.length) continue;
+        const cols = t.cols.map(q).join(', ');
+        const where = keepWhere(t, 'main');
+        // 跟着上级表筛的：上级表已经拷好了，按 main 里的上级行对
+        const cond = t.key ? keepWhere(t, 's') : where;
+        db.exec(`insert into main.${q(t.name)} (${cols}) select ${cols} from s.${q(t.name)}${cond ? ` where ${cond}` : ''}`);
+      }
+      // 自增编号的记录照原库的来，免得以后新加的行编号和原来的撞上
+      const hasSeq = n => db.prepare(`select count(*) as n from ${n}.sqlite_master where name = 'sqlite_sequence'`).get().n > 0;
+      if (hasSeq('s') && hasSeq('main')) {
+        db.exec('delete from main.sqlite_sequence');
+        db.exec('insert into main.sqlite_sequence (name, seq) select name, seq from s.sqlite_sequence where name in (select name from main.sqlite_master where type = \'table\')');
+      }
+      // 索引、视图、触发器最后建：拷数据时触发器不会被触发
+      for (const type of ['index', 'view', 'trigger']) for (const o of objs) if (o.type === type) db.exec(o.sql);
+      for (const pr of ['user_version', 'application_id']) {
+        const v = Number(Object.values(db.prepare(`pragma s.${pr}`).get() || {})[0]) || 0;
+        if (v) db.exec(`pragma main.${pr} = ${Math.trunc(v)}`);
+      }
+      db.exec('drop table temp.ark_kt; drop table temp.ark_kp;');
+      db.exec('commit');
+    } catch (e) { try { db.exec('rollback'); } catch { /* 已经回滚了 */ } throw e; }
+    db.exec('detach database s');
+    return db.prepare('pragma quick_check').get().quick_check === 'ok';
+  } catch {
+    return false;
+  } finally {
+    if (db) db.close();
+  }
+}
+
+/**
+ * 收到的库（临时拷贝）只留 keep 里的会话、项目和跟着它们的子表行，别的行去掉（只改这份拷贝）。
+ * 去掉之前先把触发器拿掉、做完再装回去，免得删行时触发器去改别的行。对方已经只发了挑中的部分时，这一步什么也不改。
+ * 返回去掉了多少行。
+ */
+function keepOnly(DatabaseSync, p, keep) {
+  const db = new DatabaseSync(p, { timeout: 30000, enableForeignKeyConstraints: false });
+  try {
+    db.exec('pragma foreign_keys = off');
+    const order = plan(db, 'main');
+    db.exec('begin immediate');
+    try {
+      keepTables(db, keep);
+      const trig = db.prepare("select name, sql from main.sqlite_master where type = 'trigger' and sql is not null").all();
+      for (const t of trig) db.exec(`drop trigger main.${q(t.name)}`);
+      let n = 0;
+      for (const t of order) {
+        const where = keepWhere(t, 'main');
+        if (where) n += db.prepare(`delete from main.${q(t.name)} where not (${where})`).run().changes;
+      }
+      for (const t of trig) db.exec(t.sql);
+      db.exec('drop table temp.ark_kt; drop table temp.ark_kp;');
+      db.exec('commit');
+      return n;
+    } catch (e) { try { db.exec('rollback'); } catch { /* 已经回滚了 */ } throw e; }
+  } finally { db.close(); }
+}
+
+/** 给对方挑选用的会话清单（只读打开）：会话（含子任务的上下级）、项目和项目所在的文件夹。看不懂返回 null。 */
+function catalogOf(DatabaseSync, p) {
+  const db = new DatabaseSync(p, { readOnly: true, timeout: 30000 });
+  try {
+    const names = new Set(tables(db, 'main').map(t => t.name));
+    if (!names.has('threads')) return null;
+    const cols = new Set(tableInfo(db, 'main', 'threads').map(c => c.name));
+    if (!cols.has('id')) return null;
+    const has = c => cols.has(c);
+    const opt = (c, as) => (has(c) ? `${q(c)} as ${as}` : `null as ${as}`);
+    const upd = has('updated_at_ms') ? 'coalesce(updated_at_ms, updated_at * 1000)' : has('updated_at') ? 'updated_at * 1000' : '0';
+    const labels = ['name', 'title', 'preview', 'first_user_message'].filter(has).map(n => `nullif(${q(n)}, '')`);
+    const label = labels.length ? `coalesce(${labels.join(', ')}, '')` : "''";
+    const vis = has('preview') ? "coalesce(preview, '') <> ''" : '1';
+    const threads = db.prepare(`select id, ${upd} as ms, ${label} as label, (${vis}) as vis, ${opt('source', 'source')},
+      ${opt('archived', 'archived')}, ${opt('cwd', 'cwd')}, ${opt('rollout_path', 'rollout')}, ${opt('project_id', 'project')} from threads`).all()
+      .map(r => {
+        let parent = null, sub = false;
+        const src = String(r.source || '');
+        if (src.startsWith('{')) {
+          sub = true;
+          try { const j = JSON.parse(src); parent = (j && j.subagent && j.subagent.thread_spawn && j.subagent.thread_spawn.parent_thread_id) || null; } catch { /* 看不懂就当没有上级 */ }
+        }
+        return { id: String(r.id), ms: Number(r.ms) || 0, title: String(r.label || '').split(/\s+/).filter(Boolean).join(' ').slice(0, 80),
+          shown: !!r.vis && !sub, archived: !!r.archived, cwd: String(r.cwd || ''), sub,
+          parent: parent ? String(parent) : null, rollout: r.rollout ? String(r.rollout) : '', project: r.project ? String(r.project) : null };
+      });
+    if (names.has('thread_spawn_edges')) {
+      const ec = new Set(tableInfo(db, 'main', 'thread_spawn_edges').map(c => c.name));
+      if (ec.has('parent_thread_id') && ec.has('child_thread_id')) {
+        const byId = new Map(threads.map(t => [t.id, t]));
+        for (const e of db.prepare('select parent_thread_id as p, child_thread_id as c from thread_spawn_edges').all()) {
+          const t = byId.get(String(e.c));
+          if (t && e.p) t.parent = String(e.p);
+        }
+      }
+    }
+    const projects = [];
+    if (names.has('projects')) {
+      const roots = new Map();
+      if (names.has('project_roots')) {
+        for (const r of db.prepare('select project_id as p, path from project_roots order by position').all()) {
+          if (!roots.has(String(r.p))) roots.set(String(r.p), []);
+          if (r.path) roots.get(String(r.p)).push(String(r.path));
+        }
+      }
+      const pc = new Set(tableInfo(db, 'main', 'projects').map(c => c.name));
+      for (const r of db.prepare(`select id${pc.has('name') ? ', name' : ''} from projects`).all()) {
+        projects.push({ id: String(r.id), name: String(r.name || ''), roots: roots.get(String(r.id)) || [] });
+      }
+    }
+    return { threads, projects };
+  } finally { db.close(); }
+}
+
+module.exports = { mergeDb, decide, clockOf, schemaVersion, dropThreads, rewritePaths, subsetDb, keepOnly, catalogOf, keyOf, SKIP, LOCAL_HOST_ONLY };

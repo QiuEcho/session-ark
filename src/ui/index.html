@@ -5,6 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>会话方舟</title>
+<script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -160,8 +161,8 @@
         <div><h1 class="glitch" data-text="Codex 备份">Codex 备份</h1>
           <div class="sub">CODEX SYNC · <em>ChatGPT 里的 Codex：几台电脑的会话合在一起，同一条以最新的为准</em></div></div>
         <div class="acts">
-          <button class="btn" id="cxBackup">⤓ 只备份</button>
-          <button class="btn primary" id="cxRestore">⟲ 同步到这台</button>
+          <button class="btn cap" id="cxBackup" title="把这台电脑的 Codex 会话存进备份库。只写备份库，不改这台的 Codex。"><span>⤓ 只备份</span><small>这台 Codex → 备份库</small></button>
+          <button class="btn primary cap" id="cxRestore" title="把备份库里的会话（包括从别的电脑收到的）合进这台的 Codex，接着聊。这台原有的会话都留着，同一条取较新的；要先退出 Codex，可以撤销。"><span>⟲ 同步到这台</span><small>备份库 → 这台 Codex</small></button>
         </div>
       </div>
       <div class="cx-top">
@@ -223,67 +224,67 @@
         <div><h1 class="glitch" data-text="局域网同步">局域网同步</h1>
           <div class="sub">LAN SYNC · <em>同一个网络里的两台电脑：在要接着用的那台上，把另一台的最新备份拿过来</em></div></div>
         <div class="acts mg-head">
-          <div class="devsel"><span><small id="selRoleL">SOURCE</small><b id="selL">本机</b></span>
-            <button id="swapBtn" title="方向：从另一台拿到这台" style="pointer-events:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg></button>
-            <span><small id="selRoleR">TARGET</small><b id="selR">另一台电脑</b></span></div>
+          <div class="devsel"><span><small id="selRoleL">FROM</small><b id="selL">另一台电脑</b></span>
+            <i id="swapBtn" title="方向：从另一台拿到这台"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M14 6l6 6-6 6"/></svg></i>
+            <span><small id="selRoleR">TO · 这台</small><b id="selR">这台电脑</b></span></div>
           <button class="btn primary" id="mgGo" disabled>先选一台电脑</button>
         </div>
       </div>
-      <div class="panel mg-stage" id="mgStage">
-        <div class="mg-status">STATUS <b id="mgStatus">待命 · STANDBY</b></div>
-        <div class="mg-tag"><i class="dot amber" id="lnDot"></i><span id="lnTag">允许其他电脑来同步</span><button class="tg-sw" id="lnSw" title="打开后，配对过的电脑可以来拿这台的备份"></button></div>
-        <svg id="mgSvg" viewBox="0 0 1300 470" preserveAspectRatio="xMidYMid meet">
-          <defs>
-            <linearGradient id="gArc" x1="0" x2="1"><stop offset="0" stop-color="#3ce8ff"/><stop offset=".5" stop-color="#7d8bff"/><stop offset="1" stop-color="#a46bff"/></linearGradient>
-            <filter id="fGlow" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
-            <linearGradient id="gFade" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".14" stop-color="#fff"/><stop offset=".86" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-            <mask id="mFade" maskUnits="userSpaceOnUse" x="0" y="-100" width="1300" height="600"><rect x="200" y="-100" width="900" height="600" fill="url(#gFade)"/></mask>
-            <linearGradient id="gScreen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b2742"/><stop offset="1" stop-color="#05101c"/></linearGradient>
-            <linearGradient id="gScan" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3ce8ff" stop-opacity="0"/><stop offset="1" stop-color="#3ce8ff" stop-opacity=".55"/></linearGradient>
-            <radialGradient id="gFlare"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#3ce8ff"/><stop offset="1" stop-color="#3ce8ff" stop-opacity="0"/></radialGradient>
-            <path id="arcA"/><path id="arcB"/><path id="arcC"/>
-          </defs>
-          <g class="floor" id="floor"></g>
-          <g class="ped" transform="translate(210 390) scale(.8)"><ellipse class="p1" rx="160" ry="26"/><ellipse class="p2" rx="124" ry="19"/><ellipse class="p3" rx="92" ry="13"/></g>
-          <g class="ped" transform="translate(1090 398) scale(.8)"><ellipse class="p1" rx="160" ry="26"/><ellipse class="p2" rx="124" ry="19"/><ellipse class="p3" rx="92" ry="13"/></g>
-          <g id="arcs">
-            <use href="#arcB" class="arc-thin"/><use href="#arcC" class="arc-thin"/>
-            <use href="#arcA" class="arc-glow" filter="url(#fGlow)"/>
-            <use href="#arcA" class="arc-base"/>
-            <use href="#arcA" class="arc-dash" id="arcDash"/>
-            <g mask="url(#mFade)">
-              <text class="code c1" dy="-6"><textPath href="#arcA" id="tpA"></textPath></text>
-              <text class="code c2" dy="-4"><textPath href="#arcB" id="tpB"></textPath></text>
-              <text class="code c3" dy="-4"><textPath href="#arcC" id="tpC"></textPath></text>
-              <text class="code c1" dy="14" style="font-size:10px"><textPath href="#arcA" id="tpD"></textPath></text>
-            </g>
-          </g>
-          <g class="dev" id="devL" transform="translate(210 365) scale(.82) translate(-210 -365)">
-            <rect x="118" y="230" width="184" height="114" rx="7" class="frame"/>
-            <rect x="126" y="238" width="168" height="98" rx="2" fill="url(#gScreen)"/>
-            <g id="rowsL"></g>
-            <path d="M96 344 H324 L344 360 Q345 365 339 365 H81 Q75 365 76 360 Z" class="frame"/>
-            <rect x="188" y="345" width="44" height="3.5" rx="1.7" fill="#3ce8ff" opacity=".5"/>
-          </g>
-          <g class="dev" id="devR" transform="translate(1090 386) scale(.82) translate(-1090 -386)">
-            <rect x="996" y="214" width="188" height="118" rx="7" class="frame"/>
-            <rect x="1004" y="222" width="172" height="102" rx="2" fill="url(#gScreen)"/>
-            <g id="rowsR"></g>
-            <path d="M1078 332 L1072 350 H1108 L1102 332" class="frame"/>
-            <rect x="1026" y="356" width="128" height="30" rx="8" class="frame"/>
-            <circle cx="1042" cy="371" r="2.2" class="led"/>
-          </g>
-          <circle id="emit" cx="210" cy="248" r="14" fill="url(#gFlare)" opacity=".45"/>
-          <circle id="recv" cx="1090" cy="239" r="14" fill="url(#gFlare)" opacity=".45"/>
-          <text x="210" y="436" text-anchor="middle" class="devname" id="nameL">本机</text>
-          <text x="210" y="456" text-anchor="middle" class="devrole" id="roleL" fill="#3ce8ff">SOURCE · 源设备</text>
-          <text x="1090" y="440" text-anchor="middle" class="devname" id="nameR">另一台电脑</text>
-          <text x="1090" y="460" text-anchor="middle" class="devrole" id="roleR" fill="#a46bff">TARGET · 目标设备</text>
-        </svg>
-        <div class="mg-lan" id="mgLan">
-          <div class="ln-me"><div><b id="lnMe">这台电脑</b><span id="lnAddr">没有打开「允许其他电脑来同步」</span></div><button class="btn sm" id="lnPairBtn">配对新电脑</button></div>
+      <div class="mg-body">
+        <div class="panel mg-side" id="mgSide">
+          <div class="ms-me">
+            <div class="ms-h"><svg class="ms-ico" id="meIco" viewBox="0 0 40 30"></svg>
+              <div><small>这台电脑 · THIS</small><b id="lnMe">这台电脑</b><span id="lnAddr">没有打开「允许其他电脑来同步」</span></div></div>
+            <div class="ms-sw"><i class="dot amber" id="lnDot"></i><span id="lnTag">允许其他电脑来同步</span><button class="tg-sw" id="lnSw" title="打开后，配对过的电脑可以来拿这台的备份"></button></div>
+            <button class="btn sm ms-pair" id="lnPairBtn">＋ 配对新电脑</button>
+          </div>
+          <div class="ms-cap"><b>已配对的电脑</b><span>// PAIRED</span><em id="lnPairedN"></em></div>
           <div class="ln-list" id="lnPeers"></div>
+          <div class="ms-cap" id="lnNearCap"><b>附近的电脑</b><span>// NEARBY</span><em id="lnNearN"></em></div>
+          <div class="ln-list near" id="lnNear"></div>
           <div class="ln-acts"><button class="btn sm" id="lnScan">⟳ 搜索附近的电脑</button><button class="btn sm" id="lnManual">输入地址配对</button></div>
+        </div>
+        <div class="panel mg-stage" id="mgStage">
+          <div class="mg-status">STATUS <b id="mgStatus">待命 · STANDBY</b></div>
+          <div class="mg-flow" id="mgFlow"><b id="mgPct">—</b><span id="mgFile"></span></div>
+          <svg id="mgSvg" viewBox="0 0 1300 470" preserveAspectRatio="xMidYMid meet">
+            <defs>
+              <linearGradient id="gArc" x1="0" x2="1"><stop offset="0" class="s-cyan"/><stop offset=".5" class="s-mid"/><stop offset="1" class="s-violet"/></linearGradient>
+              <filter id="fGlow" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+              <filter id="fPkt" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="3"/></filter>
+              <linearGradient id="gFade" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".14" stop-color="#fff"/><stop offset=".86" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+              <mask id="mFade" maskUnits="userSpaceOnUse" x="0" y="-100" width="1300" height="600"><rect x="200" y="-100" width="900" height="600" fill="url(#gFade)"/></mask>
+              <linearGradient id="gScreen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s-scr1"/><stop offset="1" class="s-scr2"/></linearGradient>
+              <radialGradient id="gFlare"><stop offset="0" class="s-white"/><stop offset=".3" class="s-cyan"/><stop offset="1" class="s-cyan" stop-opacity="0"/></radialGradient>
+              <path id="arcA"/><path id="arcB"/><path id="arcC"/>
+            </defs>
+            <g class="floor" id="floor"></g>
+            <g class="ped" transform="translate(210 390) scale(.8)"><ellipse class="p1" rx="160" ry="26"/><ellipse class="p2" rx="124" ry="19"/><ellipse class="p3" rx="92" ry="13"/></g>
+            <g class="ped" transform="translate(1090 398) scale(.8)"><ellipse class="p1" rx="160" ry="26"/><ellipse class="p2" rx="124" ry="19"/><ellipse class="p3" rx="92" ry="13"/></g>
+            <g id="arcs">
+              <use href="#arcB" class="arc-thin"/><use href="#arcC" class="arc-thin"/>
+              <use href="#arcA" class="arc-glow" filter="url(#fGlow)"/>
+              <use href="#arcA" class="arc-base"/>
+              <use href="#arcA" class="arc-dash" id="arcDash"/>
+              <use href="#arcA" class="arc-prog" id="arcProg"/>
+              <g mask="url(#mFade)">
+                <text class="code c1" dy="-6"><textPath href="#arcA" id="tpA"></textPath></text>
+                <text class="code c2" dy="-4"><textPath href="#arcB" id="tpB"></textPath></text>
+                <text class="code c3" dy="-4"><textPath href="#arcC" id="tpC"></textPath></text>
+                <text class="code c1" dy="14" style="font-size:10px"><textPath href="#arcA" id="tpD"></textPath></text>
+              </g>
+              <g id="pkts"></g>
+            </g>
+            <g class="dev" id="devL"></g>
+            <g class="dev" id="devR"></g>
+            <circle id="emit" cx="210" cy="248" r="14" fill="url(#gFlare)" opacity=".45"/>
+            <circle id="recv" cx="1090" cy="239" r="14" fill="url(#gFlare)" opacity=".45"/>
+            <g id="doneMark" class="done-mark" transform="translate(1090 150)"><circle r="26"/><path d="M-11 1 L-3 9 L12 -8"/></g>
+            <text x="210" y="436" text-anchor="middle" class="devname" id="nameL">另一台电脑</text>
+            <text x="210" y="456" text-anchor="middle" class="devrole" id="roleL">SOURCE · 拿它的备份</text>
+            <text x="1090" y="440" text-anchor="middle" class="devname" id="nameR">这台电脑</text>
+            <text x="1090" y="460" text-anchor="middle" class="devrole" id="roleR">TARGET · 这台</text>
+          </svg>
         </div>
       </div>
       <div class="chan" id="chan"></div>
@@ -381,6 +382,7 @@
           </div></div>
         <div class="panel"><div class="ph"><b>界面</b><span>// INTERFACE</span></div>
           <div class="st-p">
+            <div class="opt"><div><b>配色</b><span>深色、浅色，或者跟着系统的外观自动换</span></div><div class="ctl"><div class="ad-seg th-seg" id="themeSeg"><button data-t="dark">深色</button><button data-t="light">浅色</button><button data-t="system">跟随系统</button></div></div></div>
             <div class="opt"><div><b>音效</b><span>操作提示音与完成音</span></div><div class="ctl"><button class="tg-sw on" id="sfxSw"></button></div></div>
             <div class="opt"><div><b>背景粒子</b><span>关闭可降低耗电</span></div><div class="ctl"><button class="tg-sw on" id="bgSw"></button></div></div>
             <div class="opt"><div><b>启动动画</b><span>每次打开时播放</span></div><div class="ctl"><button class="tg-sw on" id="bootSw"></button></div></div>

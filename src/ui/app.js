@@ -14,6 +14,16 @@ function bytes(n){n=n||0;const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024
 function parseSize(s){const m=/([\d.]+)\s*(B|KB|MB|GB)/.exec(s||'');if(!m)return 0;return +m[1]*({B:1/1048576,KB:1/1024,MB:1,GB:1024}[m[2]]);} // → MB
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 const hexA=(hex,a)=>{const n=parseInt(hex.slice(1),16);return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`};
+/** 画布上和动态生成的颜色：深色 / 浅色两套。切换主题时换 PAL（见 setTheme）。 */
+const PALS={
+  dark:{txt:'#e8fbff',dim:'#7d98ad',faint:'#3c5368',cy:'#3ce8ff',vi:'#a46bff',gr:'#35ffb4',am:'#ffbf4a',pk:'#ff4fb0',ix:'#7d8bff',
+    cyr:'60,232,255',lnr:'80,200,255',vir:'164,107,255',blr:'61,125,255',dotr:'140,225,255',amr:'255,191,74',add:'lighter',
+    acc:['#3ce8ff','#a46bff','#35ffb4','#ffbf4a','#ff4fb0','#7d8bff','#5cffd6','#ff8a5c','#c8ff5c','#ff5ce1']},
+  light:{txt:'#15263a',dim:'#5a6e83',faint:'#a3b2c2',cy:'#0a93bd',vi:'#7a4fe0',gr:'#0e9a6b',am:'#b57905',pk:'#d33b8e',ix:'#4f5bd5',
+    cyr:'10,147,189',lnr:'40,110,170',vir:'122,79,224',blr:'47,111,232',dotr:'40,120,180',amr:'181,121,5',add:'source-over',
+    acc:['#0a93bd','#7a4fe0','#0e9a6b','#b57905','#d33b8e','#4f5bd5','#0a9e86','#cf5f2a','#5f8f00','#b83aa8']},
+};
+let LIGHT=document.documentElement.classList.contains('light'),PAL=PALS[LIGHT?'light':'dark'];
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
 const ease=k=>k<.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2;
 const easeOut=k=>1-Math.pow(1-k,3);
@@ -34,7 +44,6 @@ async function call(name,...a){
    ============================================================ */
 const GREEK=['α','β','γ','δ','ε','ζ','η','θ','ι','κ'];
 const TAGS=['ALPHA','BETA','GAMMA','DELTA','EPSILON','ZETA','ETA','THETA','IOTA','KAPPA'];
-const COLORS=['#3ce8ff','#a46bff','#35ffb4','#ffbf4a','#ff4fb0','#7d8bff','#5cffd6','#ff8a5c','#c8ff5c','#ff5ce1'];
 let ST=null;          // ark.state() 的结果
 let ACC=[];           // 统一后的账号列表
 let ACCMAP=new Map(); // "App/账号/组织" → 账号
@@ -51,7 +60,7 @@ function buildAccounts(){
   // 只在本机出现、0 条会话、也不是当前账号的空文件夹不显示
   const list=[...m.values()].filter(a=>a.current||a.backupN||(a.live&&a.live.sessions));
   list.sort((a,b)=>(a.current-b.current)||(a.lastMs-b.lastMs));
-  list.forEach((a,i)=>{const j=i%GREEK.length;a.k=GREEK[j];a.tag=TAGS[j];a.color=COLORS[j];a.key=key(a.app,a.scope);
+  list.forEach((a,i)=>{const j=i%GREEK.length;a.k=GREEK[j];a.tag=TAGS[j];a.color=PAL.acc[j];a.key=key(a.app,a.scope);
     a.short=a.scope.split('/')[0].slice(0,8);a.mode=a.app==='Claude'?'':a.app==='Claude-3p'?'第三方模式':a.app;
     a.name=a.current?'当前账号':'账号 '+a.k;a.n=a.live?a.live.sessions:a.backupN;});
   ACC=list;ACCMAP=new Map(list.map(a=>[a.key,a]));CURACC=list.find(a=>a.current)||null;
@@ -93,7 +102,9 @@ function sprite(color,r=16){
   gr.addColorStop(0,'#ffffff');gr.addColorStop(.16,color);gr.addColorStop(.42,hexA(color,.32));gr.addColorStop(1,hexA(color,0));
   g.fillStyle=gr;g.fillRect(0,0,r*2,r*2);SPRC.set(color+r,c);return c;
 }
-const SPR={c:sprite('#3ce8ff'),v:sprite('#a46bff'),g:sprite('#35ffb4'),w:sprite('#e8fbff'),a:sprite('#ffbf4a'),p:sprite('#ff4fb0')};
+let SPR;
+function mkSpr(){SPR={c:sprite(PAL.cy),v:sprite(PAL.vi),g:sprite(PAL.gr),w:sprite(PAL.txt),a:sprite(PAL.am),p:sprite(PAL.pk)};}
+mkSpr();
 const FONT=getComputedStyle(document.body).fontFamily;
 const MONO='SF Mono, Menlo, Consolas, monospace';
 
@@ -138,8 +149,9 @@ function toast(title,msg,type='info',ms=4200){
 }
 /** 对话框：buttons=[{label,primary,value}]；返回被点的 value（Esc = null）。 */
 let MODAL=null;
-function modal(title,sub,html,buttons){
+function modal(title,sub,html,buttons,opt={}){
   return new Promise(res=>{
+    $('#modal .mdl').className='panel mdl'+(opt.cls?' '+opt.cls:'');
     $('#mT').textContent=title;$('#mS').textContent=sub||'';$('#mB').innerHTML=html;
     $('#mA').innerHTML=buttons.map((b,i)=>`<button class="btn${b.primary?' primary':''}" data-i="${i}">${esc(b.label)}</button>`).join('');
     $('#modal').classList.add('on');SFX.blip();
@@ -172,11 +184,27 @@ const BG={cv:$('#bg'),on:true,pts:[],
   frame(){const c=this.ctx;if(!c)return;c.clearRect(0,0,this.w,this.h);if(!this.on)return;
     const p=this.pts;for(const a of p){a.x+=a.vx*a.z;a.y+=a.vy*a.z;if(a.x<0)a.x+=this.w;if(a.x>this.w)a.x-=this.w;if(a.y<0)a.y+=this.h;if(a.y>this.h)a.y-=this.h;}
     c.lineWidth=.6;
-    for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){const dx=p[i].x-p[j].x,dy=p[i].y-p[j].y,d=dx*dx+dy*dy;if(d<15000){c.strokeStyle=`rgba(60,232,255,${(1-d/15000)*.09})`;c.beginPath();c.moveTo(p[i].x,p[i].y);c.lineTo(p[j].x,p[j].y);c.stroke();}}
-    for(const a of p){c.fillStyle=`rgba(140,225,255,${.18+a.z*.35})`;c.beginPath();c.arc(a.x,a.y,a.z*1.3,0,7);c.fill();}
+    for(let i=0;i<p.length;i++)for(let j=i+1;j<p.length;j++){const dx=p[i].x-p[j].x,dy=p[i].y-p[j].y,d=dx*dx+dy*dy;if(d<15000){c.strokeStyle=`rgba(${PAL.cyr},${(1-d/15000)*.09})`;c.beginPath();c.moveTo(p[i].x,p[i].y);c.lineTo(p[j].x,p[j].y);c.stroke();}}
+    for(const a of p){c.fillStyle=`rgba(${PAL.dotr},${.18+a.z*.35})`;c.beginPath();c.arc(a.x,a.y,a.z*1.3,0,7);c.fill();}
   }};
 function setBg(on,save=true){BG.on=on;$('#bgSw').classList.toggle('on',on);if(save)call('setPref','particles',on).catch(()=>{});}
 $('#bgSw').onclick=()=>setBg(!BG.on);
+/* ---------- 配色：深色 / 浅色 / 跟随系统（设置里选；主进程算出实际用哪套再告诉这里） ---------- */
+let THEME_PREF='dark';
+function setTheme(t,pref){
+  if(pref){THEME_PREF=pref;themeSeg();}
+  const light=t==='light';
+  document.documentElement.classList.toggle('light',light);
+  if(light===LIGHT)return;
+  LIGHT=light;PAL=PALS[light?'light':'dark'];mkSpr();
+  if(ST){buildAccounts();renderChrome();if(VIEWS[CUR]&&VIEWS[CUR].enter&&CUR!=='sync')VIEWS[CUR].enter();}
+}
+function themeSeg(){$$('#themeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.t===THEME_PREF));}
+$$('#themeSeg button').forEach(b=>b.onclick=()=>{
+  THEME_PREF=b.dataset.t;themeSeg();SFX.tick();
+  call('setPref','theme',THEME_PREF).catch(e=>toast('没能换配色',e.message,'warn',5000));
+});
+if(ARK&&ARK.onTheme)ARK.onTheme(setTheme);
 let BOOT_ANIM=true;
 $('#bootSw').onclick=()=>{BOOT_ANIM=!BOOT_ANIM;$('#bootSw').classList.toggle('on',BOOT_ANIM);SFX.tick();call('setPref','bootAnim',BOOT_ANIM).catch(()=>{});};
 
@@ -277,31 +305,31 @@ function drawMap(t){
   if(!fitCanvas(MAP))return;const c=MAP.ctx,w=MAP.w,h=MAP.h;c.clearRect(0,0,w,h);
   const cx=w*.5,cy=h*.5;
   c.lineWidth=1;
-  for(const r of [70,130,190,250,310]){c.strokeStyle='rgba(80,200,255,.07)';c.beginPath();c.arc(cx,cy,r,0,7);c.stroke();}
-  for(let i=0;i<12;i++){const a=i/12*Math.PI*2;c.strokeStyle='rgba(80,200,255,.045)';c.beginPath();c.moveTo(cx+Math.cos(a)*60,cy+Math.sin(a)*60);c.lineTo(cx+Math.cos(a)*330,cy+Math.sin(a)*330);c.stroke();}
+  for(const r of [70,130,190,250,310]){c.strokeStyle=`rgba(${PAL.lnr},.07)`;c.beginPath();c.arc(cx,cy,r,0,7);c.stroke();}
+  for(let i=0;i<12;i++){const a=i/12*Math.PI*2;c.strokeStyle=`rgba(${PAL.lnr},.045)`;c.beginPath();c.moveTo(cx+Math.cos(a)*60,cy+Math.sin(a)*60);c.lineTo(cx+Math.cos(a)*330,cy+Math.sin(a)*330);c.stroke();}
   const sa=t*.6;const gr=c.createConicGradient?c.createConicGradient(sa,cx,cy):null;
-  if(gr){gr.addColorStop(0,'rgba(60,232,255,.2)');gr.addColorStop(.004,'rgba(60,232,255,0)');gr.addColorStop(.86,'rgba(60,232,255,0)');gr.addColorStop(1,'rgba(60,232,255,.2)');
+  if(gr){gr.addColorStop(0,`rgba(${PAL.cyr},.2)`);gr.addColorStop(.004,`rgba(${PAL.cyr},0)`);gr.addColorStop(.86,`rgba(${PAL.cyr},0)`);gr.addColorStop(1,`rgba(${PAL.cyr},.2)`);
     c.fillStyle=gr;c.beginPath();c.arc(cx,cy,310,0,7);c.fill();
-    c.strokeStyle='rgba(60,232,255,.45)';c.lineWidth=1;c.beginPath();c.moveTo(cx,cy);c.lineTo(cx+Math.cos(sa)*310,cy+Math.sin(sa)*310);c.stroke();}
+    c.strokeStyle=`rgba(${PAL.cyr},.45)`;c.lineWidth=1;c.beginPath();c.moveTo(cx,cy);c.lineTo(cx+Math.cos(sa)*310,cy+Math.sin(sa)*310);c.stroke();}
   if(!ST)return;
   const N=mapNodes(w,h);
   N.forEach((nd,i)=>{
     const a=nd.a,cur=a.current,pending=cur&&ST.sync&&!SYNCED,inVault=a.backupN>0;
-    c.strokeStyle=hexA(pending?'#ffbf4a':a.color,inVault||cur?.28:.12);c.lineWidth=1.2;if(pending||!inVault)c.setLineDash([5,7]);
+    c.strokeStyle=hexA(pending?PAL.am:a.color,inVault||cur?.28:.12);c.lineWidth=1.2;if(pending||!inVault)c.setLineDash([5,7]);
     c.beginPath();c.moveTo(nd.x,nd.y);c.lineTo(cx,cy);c.stroke();c.setLineDash([]);
     if(!pending&&(inVault||cur)){const spr=sprite(a.color);for(let k=0;k<5;k++){let f=((t*.35+k/5+i*.13)%1);if(cur)f=1-f;
-      const x=nd.x+(cx-nd.x)*f,y=nd.y+(cy-nd.y)*f;c.globalCompositeOperation='lighter';c.drawImage(spr,x-7,y-7,14,14);c.globalCompositeOperation='source-over';}}
+      const x=nd.x+(cx-nd.x)*f,y=nd.y+(cy-nd.y)*f;c.globalCompositeOperation=PAL.add;c.drawImage(spr,x-7,y-7,14,14);c.globalCompositeOperation='source-over';}}
   });
   c.save();c.translate(cx,cy);
   const pr=1+Math.sin(t*2)*.04;
-  const g2=c.createRadialGradient(0,0,0,0,0,70);g2.addColorStop(0,'rgba(60,232,255,.45)');g2.addColorStop(.5,'rgba(61,125,255,.12)');g2.addColorStop(1,'rgba(61,125,255,0)');
+  const g2=c.createRadialGradient(0,0,0,0,0,70);g2.addColorStop(0,`rgba(${PAL.cyr},.45)`);g2.addColorStop(.5,`rgba(${PAL.blr},.12)`);g2.addColorStop(1,`rgba(${PAL.blr},0)`);
   c.fillStyle=g2;c.beginPath();c.arc(0,0,70*pr,0,7);c.fill();
-  c.strokeStyle='rgba(60,232,255,.85)';c.lineWidth=1.5;c.beginPath();c.arc(0,0,34,0,7);c.stroke();
-  c.rotate(t*.5);c.strokeStyle='rgba(60,232,255,.55)';c.setLineDash([3,6]);c.beginPath();c.arc(0,0,48,0,7);c.stroke();
-  c.rotate(-t*1.1);c.strokeStyle='rgba(164,107,255,.7)';c.lineWidth=2;c.setLineDash([60,30,8,30]);c.beginPath();c.arc(0,0,58,0,7);c.stroke();c.setLineDash([]);
+  c.strokeStyle=`rgba(${PAL.cyr},.85)`;c.lineWidth=1.5;c.beginPath();c.arc(0,0,34,0,7);c.stroke();
+  c.rotate(t*.5);c.strokeStyle=`rgba(${PAL.cyr},.55)`;c.setLineDash([3,6]);c.beginPath();c.arc(0,0,48,0,7);c.stroke();
+  c.rotate(-t*1.1);c.strokeStyle=`rgba(${PAL.vir},.7)`;c.lineWidth=2;c.setLineDash([60,30,8,30]);c.beginPath();c.arc(0,0,58,0,7);c.stroke();c.setLineDash([]);
   c.restore();
-  c.fillStyle='#e8fbff';c.font='600 15px '+FONT;c.textAlign='center';c.fillText('备份库',cx,cy-2);
-  c.fillStyle='#3ce8ff';c.font='500 10px '+MONO;c.fillText('VAULT · '+ST.status.sessions.length,cx,cy+14);
+  c.fillStyle=PAL.txt;c.font='600 15px '+FONT;c.textAlign='center';c.fillText('备份库',cx,cy-2);
+  c.fillStyle=PAL.cy;c.font='500 10px '+MONO;c.fillText('VAULT · '+ST.status.sessions.length,cx,cy+14);
   N.forEach((nd,i)=>{
     const a=nd.a,col=a.color,x=nd.x,y=nd.y,spr=sprite(col);
     c.save();c.translate(x,y);
@@ -311,34 +339,34 @@ function drawMap(t){
     for(let k=0;k<24;k++){const an=k/24*Math.PI*2,r1=29,r2=k%6?32:36;c.beginPath();c.moveTo(Math.cos(an)*r1,Math.sin(an)*r1);c.lineTo(Math.cos(an)*r2,Math.sin(an)*r2);c.stroke();}
     c.restore();
     const dots=Math.min(30,Math.max(1,Math.ceil(a.n/4)));
-    c.globalCompositeOperation='lighter';
+    c.globalCompositeOperation=PAL.add;
     for(let k=0;k<dots;k++){const an=k/dots*Math.PI*2+t*(.35+i*.08),r=44+(k%3)*5;c.drawImage(spr,x+Math.cos(an)*r-5,y+Math.sin(an)*r*.85-5,10,10);}
     c.globalCompositeOperation='source-over';
     c.fillStyle=col;c.font='600 18px '+MONO;c.textAlign='center';c.fillText(a.k,x,y+6);
     const right=x>cx+10,lx=right?x-72:x+72,ly=a.current?y-8:y-14;
-    c.textAlign=right?'right':'left';c.fillStyle='#e8fbff';c.font='600 14px '+FONT;c.fillText((a.current?a.name+'  '+a.k:a.name)+(a.mode?' · '+a.mode:''),lx,ly);
+    c.textAlign=right?'right':'left';c.fillStyle=PAL.txt;c.font='600 14px '+FONT;c.fillText((a.current?a.name+'  '+a.k:a.name)+(a.mode?' · '+a.mode:''),lx,ly);
     c.fillStyle=hexA(col,.9);c.font='500 10px '+MONO;c.fillText(a.tag+' · '+a.short+' · '+a.n+' SESSIONS',lx,ly+18);
-    c.fillStyle='#7d98ad';c.font='11px '+FONT;
+    c.fillStyle=PAL.dim;c.font='11px '+FONT;
     let line;
     if(a.current)line=!ST.sync?'当前登录':SYNCED?`已同步 · 本账号 ${a.n} 条会话`:`等待同步 · 可新增 ${ST.sync.newRecords} 条`;
     else line=a.backupN?`已备份 ${a.backupN} 条 · 最后活动 ${ago(Date.now()-a.lastMs)}`:'尚未备份';
     c.fillText(line,lx,ly+35);
   });
-  if(!N.length){c.fillStyle='#7d98ad';c.font='13px '+FONT;c.textAlign='center';c.fillText('还没有发现 Claude 的会话数据',cx,cy+110);}
+  if(!N.length){c.fillStyle=PAL.dim;c.font='13px '+FONT;c.textAlign='center';c.fillText('还没有发现 Claude 的会话数据',cx,cy+110);}
 }
 function renderRecent(){
   const ev=allHistory().slice(0,6);
   const items=[];
-  if(ST.sync&&!SYNCED&&CURACC)items.push(['#ffbf4a',`当前账号 ${CURACC.k} 等待同步`,`可新增 ${ST.sync.newRecords} 条、更新 ${ST.sync.updatedRecords} 条会话`,0]);
+  if(ST.sync&&!SYNCED&&CURACC)items.push([PAL.am,`当前账号 ${CURACC.k} 等待同步`,`可新增 ${ST.sync.newRecords} 条、更新 ${ST.sync.updatedRecords} 条会话`,0]);
   const cr=cxRelay();
-  if(cr.k==='pending'||cr.k==='both')items.push(['#ffbf4a','Codex 可以同步',`备份里有 ${ST.codex.sync.toHere} 条会话这台没有或更新`,0]);
+  if(cr.k==='pending'||cr.k==='both')items.push([PAL.am,'Codex 可以同步',`备份里有 ${ST.codex.sync.toHere} 条会话这台没有或更新`,0]);
   for(const e of ev){const t=Date.now()-parseTime(e.time);
     if(e.app==='codex'){
-      if(e.kind==='backup')items.push(['#a46bff','Codex 备份完成',`${e.machine} · 更新 ${e.files} 个文件 · ${e.size} · ${e.sessions} 条会话`,t]);
-      else items.push([e.undone?'#7d98ad':'#a46bff',(e.undone?'已撤销 · ':'')+'Codex 同步到 '+e.machine,`换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边`,t]);
+      if(e.kind==='backup')items.push([PAL.vi,'Codex 备份完成',`${e.machine} · 更新 ${e.files} 个文件 · ${e.size} · ${e.sessions} 条会话`,t]);
+      else items.push([e.undone?PAL.dim:PAL.vi,(e.undone?'已撤销 · ':'')+'Codex 同步到 '+e.machine,`换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边`,t]);
       continue;}
-    if(e.kind==='backup')items.push(['#3ce8ff','备份完成',`新增/更新 ${e.files} 个文件 · ${e.size} · 共 ${e.sessions} 条会话`,t]);
-    else items.push([e.undone?'#7d98ad':'#35ffb4',(e.undone?'已撤销 · ':'')+'恢复到 '+accLabel(e.target),`新建 ${e.added} 个文件 · 替换 ${e.replaced} 个`,t]);}
+    if(e.kind==='backup')items.push([PAL.cy,'备份完成',`新增/更新 ${e.files} 个文件 · ${e.size} · 共 ${e.sessions} 条会话`,t]);
+    else items.push([e.undone?PAL.dim:PAL.gr,(e.undone?'已撤销 · ':'')+'恢复到 '+accLabel(e.target),`新建 ${e.added} 个文件 · 替换 ${e.replaced} 个`,t]);}
   $('#recent').innerHTML=items.slice(0,5).map(([c,b,s,t])=>`<div class="ritem"><i style="color:${c}"></i><div><b>${esc(b)}</b><span>${esc(s)}</span></div><time>${ago(t)}</time></div>`).join('')
     ||'<div class="empty">还没有任何记录。<br>点右上角「一键同步」开始第一次备份。</div>';
 }
@@ -348,7 +376,7 @@ function setIntegrity(){
   const arc=$('#integArc');arc.style.transition='none';arc.style.strokeDashoffset=339.3;void arc.getBBox();
   requestAnimationFrame(()=>{arc.style.transition='stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)';arc.style.strokeDashoffset=339.3*(1-pct/100);});
   countUp($('#integNum'),pct,1600);
-  const row=(ok,a,b)=>`<div><i style="${ok?'':'border-color:rgba(255,191,74,.6);color:var(--amber)'}">${ok?'✓':'!'}</i>${a}<b>${b}</b></div>`;
+  const row=(ok,a,b)=>`<div><i style="${ok?'':`border-color:rgba(${PAL.amr},.6);color:var(--amber)`}">${ok?'✓':'!'}</i>${a}<b>${b}</b></div>`;
   $('#integChk').innerHTML=row(n>0,'会话列表',`${n} 条`)+row(s.withTranscript===n&&n>0,'聊天正文',`${s.withTranscript} / ${n} · ${bytes(v.transcriptBytes).s}`)
     +row(true,'项目记忆',`${v.memoryFiles} 个`)+row(true,'文件快照',`${v.fileHistoryFiles.toLocaleString('en-US')} 个`)+row(v.claudeMd,'全局规则',v.claudeMd?'CLAUDE.md':'未发现');
 }
@@ -397,7 +425,7 @@ function buildSync(model){
   // 来源账号（最多 4 个圈，多的并进最后一个）
   let srcs=model.sources.map(s=>({...s,acc:accOf(s.app+'/'+s.scope)}));
   if(srcs.length>4){const rest=srcs.slice(3);srcs=srcs.slice(0,3);srcs.push({names:[...new Set(rest.flatMap(s=>s.names))],acc:null,rest:rest.length});}
-  srcs.forEach((s,i)=>{s.k=s.acc?s.acc.k:'+';s.tag=s.acc?s.acc.tag:'OTHERS';s.color=s.acc?s.acc.color:'#7d8bff';s.name=s.acc?s.acc.name:`其他 ${s.rest} 个账号`;s.spr=sprite(s.color);});
+  srcs.forEach((s,i)=>{s.k=s.acc?s.acc.k:'+';s.tag=s.acc?s.acc.tag:'OTHERS';s.color=s.acc?s.acc.color:PAL.ix;s.name=s.acc?s.acc.name:`其他 ${s.rest} 个账号`;s.spr=sprite(s.color);});
   const surv=new Set([...model.newNames,...model.updatedNames]);
   const total=srcs.reduce((n,s)=>n+s.names.length,0);
   const f=total>MAXP?MAXP/total:1;
@@ -462,42 +490,42 @@ function drawSync(t){
     if(!SY.hold&&!SY.passed&&T>=SY_HOLD){SY.hold=true;SY.holdAt=performance.now();syGate();}
     if(T>=SY_END){SY.run=false;SY.done=true;syFinish();}
   }
-  c.strokeStyle='rgba(80,200,255,.05)';c.lineWidth=1;for(let x=0;x<w;x+=40){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}for(let y=0;y<h;y+=40){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
+  c.strokeStyle=`rgba(${PAL.lnr},.05)`;c.lineWidth=1;for(let x=0;x<w;x+=40){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}for(let y=0;y<h;y+=40){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
   // 准备阶段（备份进行中）：来回扫描
-  if(SY.prep){const k=(t*.6)%1,sx=w*k;const sg=c.createLinearGradient(sx-140,0,sx,0);sg.addColorStop(0,'rgba(60,232,255,0)');sg.addColorStop(1,'rgba(60,232,255,.25)');c.fillStyle=sg;c.fillRect(sx-140,0,140,h);
-    c.strokeStyle='rgba(60,232,255,.9)';c.lineWidth=1.5;c.beginPath();c.moveTo(sx,0);c.lineTo(sx,h);c.stroke();
-    c.textAlign='center';c.fillStyle='#3ce8ff';c.font='600 12px '+MONO;c.fillText('BACKING UP · 正在备份本机所有账号',w/2,h/2-8);
-    c.fillStyle='#7d98ad';c.font='12px '+FONT;c.fillText(SY.prepText||'',w/2,h/2+14);return;}
+  if(SY.prep){const k=(t*.6)%1,sx=w*k;const sg=c.createLinearGradient(sx-140,0,sx,0);sg.addColorStop(0,`rgba(${PAL.cyr},0)`);sg.addColorStop(1,`rgba(${PAL.cyr},.25)`);c.fillStyle=sg;c.fillRect(sx-140,0,140,h);
+    c.strokeStyle=`rgba(${PAL.cyr},.9)`;c.lineWidth=1.5;c.beginPath();c.moveTo(sx,0);c.lineTo(sx,h);c.stroke();
+    c.textAlign='center';c.fillStyle=PAL.cy;c.font='600 12px '+MONO;c.fillText('BACKING UP · 正在备份本机所有账号',w/2,h/2-8);
+    c.fillStyle=PAL.dim;c.font='12px '+FONT;c.fillText(SY.prepText||'',w/2,h/2+14);return;}
   if(!SY.model){ // 还没开始：只画核心和当前账号
-    const K={x:w*.5,y:h*.5,R:Math.min(w,h)*.2};c.save();c.translate(K.x,K.y);c.rotate(t*.4);ring(c,0,0,K.R+18,'rgba(60,232,255,.35)',1.2,[3,7]);c.rotate(-t*.9);ring(c,0,0,K.R+28,'rgba(164,107,255,.3)',1.6,[50,26,6,26]);c.restore();
+    const K={x:w*.5,y:h*.5,R:Math.min(w,h)*.2};c.save();c.translate(K.x,K.y);c.rotate(t*.4);ring(c,0,0,K.R+18,`rgba(${PAL.cyr},.35)`,1.2,[3,7]);c.rotate(-t*.9);ring(c,0,0,K.R+28,`rgba(${PAL.vir},.3)`,1.6,[50,26,6,26]);c.restore();
     return;}
   const font=FONT;
   let inG=0,dedup=0;
   for(const p of SY.parts){if(p.gamma0)continue;if(!p.surv&&T>p.arr)dedup++;if(p.surv&&!SY.noWrite&&T>=p.d2+p.u2)inG++;}
   SY.C.forEach((C,i)=>{const s=SY.srcs[i],col=s.color;ring(c,C.x,C.y,C.R+14,hexA(col,.5),1.2);ring(c,C.x,C.y,C.R+22,hexA(col,.25),1,[2,6]);
     c.fillStyle=col;c.font='600 13px '+MONO;c.textAlign='left';c.fillText(s.k+'  '+s.tag,C.x+C.R+30,C.y-6);
-    c.fillStyle='#e8fbff';c.font='600 13px '+font;c.fillText(s.name+' · '+s.names.length+' 条',C.x+C.R+30,C.y+12);
-    c.fillStyle='#7d98ad';c.font='10.5px '+font;c.fillText(T>5.2?'原数据 · 只读未改动':'来源账号',C.x+C.R+30,C.y+28);});
-  if(!SY.srcs.length){c.fillStyle='#7d98ad';c.font='12px '+font;c.textAlign='left';c.fillText('备份里没有其他账号的会话',w*.05,h*.5);}
-  const G=SY.G,gcol='#35ffb4',tgt=CURACC;
+    c.fillStyle=PAL.txt;c.font='600 13px '+font;c.fillText(s.name+' · '+s.names.length+' 条',C.x+C.R+30,C.y+12);
+    c.fillStyle=PAL.dim;c.font='10.5px '+font;c.fillText(T>5.2?'原数据 · 只读未改动':'来源账号',C.x+C.R+30,C.y+28);});
+  if(!SY.srcs.length){c.fillStyle=PAL.dim;c.font='12px '+font;c.textAlign='left';c.fillText('备份里没有其他账号的会话',w*.05,h*.5);}
+  const G=SY.G,gcol=PAL.gr,tgt=CURACC;
   const realNew=SY.model.summary.newRecords,prog=SY.survN?inG/SY.survN:0;
   const gn=SY.model.target.names.length+Math.round((SY.done&&!SY.noWrite?1:prog)*realNew);
   const gp=SY.done?1+Math.sin(t*3)*.03:1;
   ring(c,G.x,G.y,(G.R+16)*gp,hexA(gcol,.6),1.5);ring(c,G.x,G.y,G.R+26,hexA(gcol,.25),1,[3,7]);
   c.textAlign='center';c.fillStyle=gcol;c.font='600 13px '+MONO;c.fillText((tgt?tgt.k+'  '+tgt.tag:'TARGET')+' · 当前账号',G.x,G.y-G.R-38);
-  c.fillStyle='#e8fbff';c.font='500 30px '+MONO;c.fillText(gn,G.x,G.y+G.R+62);
-  c.fillStyle='#7d98ad';c.font='11px '+font;c.fillText('条会话',G.x,G.y+G.R+80);
+  c.fillStyle=PAL.txt;c.font='500 30px '+MONO;c.fillText(gn,G.x,G.y+G.R+62);
+  c.fillStyle=PAL.dim;c.font='11px '+font;c.fillText('条会话',G.x,G.y+G.R+80);
   const K=SY.core;c.save();c.translate(K.x,K.y);
-  const kg=c.createRadialGradient(0,0,0,0,0,K.R+40);kg.addColorStop(0,`rgba(60,232,255,${T>2.3&&T<9?.22:.1})`);kg.addColorStop(1,'rgba(60,232,255,0)');c.fillStyle=kg;c.beginPath();c.arc(0,0,K.R+40,0,7);c.fill();
-  c.rotate(t*.4);ring(c,0,0,K.R+18,'rgba(60,232,255,.55)',1.2,[3,7]);c.rotate(-t*.9);ring(c,0,0,K.R+28,'rgba(164,107,255,.5)',1.6,[50,26,6,26]);c.restore();
-  c.textAlign='center';c.fillStyle='#3ce8ff';c.font='600 11px '+MONO;c.fillText('MERGE CORE',K.x,K.y-K.R-40);
-  if(T>2.3){const shown=Math.round(SY.dups*clamp(dedup/Math.max(1,SY.parts.filter(p=>!p.surv&&!p.gamma0).length)));c.fillStyle='#a46bff';c.font='500 12px '+MONO;c.fillText('去重 '+(T>5?SY.dups:shown)+' / '+SY.dups,K.x,K.y+K.R+48);}
-  if(SY.run&&T<2.3){const sx=w*(T/2.2);const sg=c.createLinearGradient(sx-120,0,sx,0);sg.addColorStop(0,'rgba(60,232,255,0)');sg.addColorStop(1,'rgba(60,232,255,.28)');c.fillStyle=sg;c.fillRect(sx-120,0,120,h);
-    c.strokeStyle='rgba(60,232,255,.9)';c.lineWidth=1.5;c.beginPath();c.moveTo(sx,0);c.lineTo(sx,h);c.stroke();}
+  const kg=c.createRadialGradient(0,0,0,0,0,K.R+40);kg.addColorStop(0,`rgba(${PAL.cyr},${T>2.3&&T<9?.22:.1})`);kg.addColorStop(1,`rgba(${PAL.cyr},0)`);c.fillStyle=kg;c.beginPath();c.arc(0,0,K.R+40,0,7);c.fill();
+  c.rotate(t*.4);ring(c,0,0,K.R+18,`rgba(${PAL.cyr},.55)`,1.2,[3,7]);c.rotate(-t*.9);ring(c,0,0,K.R+28,`rgba(${PAL.vir},.5)`,1.6,[50,26,6,26]);c.restore();
+  c.textAlign='center';c.fillStyle=PAL.cy;c.font='600 11px '+MONO;c.fillText('MERGE CORE',K.x,K.y-K.R-40);
+  if(T>2.3){const shown=Math.round(SY.dups*clamp(dedup/Math.max(1,SY.parts.filter(p=>!p.surv&&!p.gamma0).length)));c.fillStyle=PAL.vi;c.font='500 12px '+MONO;c.fillText('去重 '+(T>5?SY.dups:shown)+' / '+SY.dups,K.x,K.y+K.R+48);}
+  if(SY.run&&T<2.3){const sx=w*(T/2.2);const sg=c.createLinearGradient(sx-120,0,sx,0);sg.addColorStop(0,`rgba(${PAL.cyr},0)`);sg.addColorStop(1,`rgba(${PAL.cyr},.28)`);c.fillStyle=sg;c.fillRect(sx-120,0,120,h);
+    c.strokeStyle=`rgba(${PAL.cyr},.9)`;c.lineWidth=1.5;c.beginPath();c.moveTo(sx,0);c.lineTo(sx,h);c.stroke();}
   if(T>2.2&&T<6){const al=clamp((T-2.2)/.4)*clamp((6-T)/.5);SY.C.forEach((C,i)=>{c.strokeStyle=hexA(SY.srcs[i].color,.35*al);c.lineWidth=1;c.setLineDash([4,6]);c.lineDashOffset=-t*30;c.beginPath();c.moveTo(C.x,C.y);c.quadraticCurveTo((C.x+K.x)/2,C.y,K.x,K.y);c.stroke();c.setLineDash([]);});}
-  if(T>6.2&&!SY.noWrite){const al=SY.done?.35:clamp((T-6.2)/.4);const lg=c.createLinearGradient(K.x,0,G.x,0);lg.addColorStop(0,hexA('#3ce8ff',.6*al));lg.addColorStop(1,hexA('#35ffb4',.6*al));
+  if(T>6.2&&!SY.noWrite){const al=SY.done?.35:clamp((T-6.2)/.4);const lg=c.createLinearGradient(K.x,0,G.x,0);lg.addColorStop(0,hexA(PAL.cy,.6*al));lg.addColorStop(1,hexA(PAL.gr,.6*al));
     c.strokeStyle=lg;c.lineWidth=2;c.beginPath();c.moveTo(K.x,K.y);c.lineTo(G.x,G.y);c.stroke();}
-  c.globalCompositeOperation='lighter';
+  c.globalCompositeOperation=PAL.add;
   if(T>2.3)for(const p of SY.parts){if(p.acc<0)continue;const C=SY.C[p.acc],ho=rot(p.ho,t*.12*(p.acc%2?1:-1));c.globalAlpha=.22;c.drawImage(SY.srcs[p.acc].spr,C.x+ho[0]-4,C.y+ho[1]-4,8,8);}
   c.globalAlpha=1;
   for(const p of SY.parts){
@@ -506,12 +534,12 @@ function drawSync(t){
     let s=8;if(SY.run&&T<2.3&&q.home){const sx=w*(T/2.2);if(q.x<sx){s=11;spr=SPR.w;}}
     if(q.mv){for(let k=1;k<=3;k++){const qq=syPos(p,T-k*.035,t-k*.035);c.globalAlpha=.35/k;c.drawImage(spr,qq.x-s/2,qq.y-s/2,s,s);}c.globalAlpha=1;s=11;}
     if(q.a>0){c.globalAlpha=q.a;c.drawImage(spr,q.x-s/2,q.y-s/2,s,s);c.globalAlpha=1;}
-    if(q.flash!==undefined&&q.flash<.45){const k=q.flash/.45;c.globalAlpha=1-k;c.strokeStyle='#ffffff';c.lineWidth=1.5;c.beginPath();c.arc(q.x,q.y,3+k*14,0,7);c.stroke();c.drawImage(SPR.w,q.x-10,q.y-10,20,20);c.globalAlpha=1;}
+    if(q.flash!==undefined&&q.flash<.45){const k=q.flash/.45;c.globalAlpha=1-k;c.strokeStyle=LIGHT?PAL.cy:'#ffffff';c.lineWidth=1.5;c.beginPath();c.arc(q.x,q.y,3+k*14,0,7);c.stroke();c.drawImage(SPR.w,q.x-10,q.y-10,20,20);c.globalAlpha=1;}
   }
   c.globalCompositeOperation='source-over';
-  if(T>5.15&&(T<6.8||SY.hold)){const k=SY.hold?.5+Math.sin(t*3)*.08:clamp((T-5.15)/1.4);c.globalAlpha=SY.hold?.9:Math.sin(k*Math.PI);c.strokeStyle='#ffbf4a';c.lineWidth=2;
+  if(T>5.15&&(T<6.8||SY.hold)){const k=SY.hold?.5+Math.sin(t*3)*.08:clamp((T-5.15)/1.4);c.globalAlpha=SY.hold?.9:Math.sin(k*Math.PI);c.strokeStyle=PAL.am;c.lineWidth=2;
     c.beginPath();for(let i=0;i<=6;i++){const a=i/6*Math.PI*2+Math.PI/6,r=K.R+30+k*30;i?c.lineTo(K.x+Math.cos(a)*r,K.y+Math.sin(a)*r):c.moveTo(K.x+Math.cos(a)*r,K.y+Math.sin(a)*r);}c.stroke();
-    c.fillStyle='#ffbf4a';c.font='600 12px '+MONO;c.textAlign='center';c.fillText(SY.hold?'SAFE · 等待确认':'SAFE · 原文件已存档',K.x,K.y-K.R-62);c.globalAlpha=1;}
+    c.fillStyle=PAL.am;c.font='600 12px '+MONO;c.textAlign='center';c.fillText(SY.hold?'SAFE · 等待确认':'SAFE · 原文件已存档',K.x,K.y-K.R-62);c.globalAlpha=1;}
   if(SY.done){for(let i=0;i<3;i++){const k=((t*.6+i/3)%1);c.globalAlpha=(1-k)*.6;ring(c,G.x,G.y,G.R+16+k*60,gcol,1.5);}c.globalAlpha=1;}
 }
 function syLog(tag,msg){
@@ -604,49 +632,152 @@ VIEWS.sync={frame:drawSync,primary:syStart,reset:syReset,enter(){
 }};
 
 /* ============================================================
-   05 局域网同步：从另一台电脑把最新备份拿过来（方向固定：另一台 → 这台）
+   05 局域网同步：从另一台电脑把最新备份拿过来（方向固定：左边另一台 → 右边这台）
    ============================================================ */
-const MG={dir:-1};
-const L=[210,248],R=[1090,239];
+const MG={state:'idle',serving:null,flow:0,ph:0,lastT:0,pct:0,part:'',kinds:null,lens:[1,1,1],pk:[],prog:null,doneAt:0,sent:0,served:null};
+const PT={L:210,R:1090};
 const CODES=[
   '{"cliSessionId":"…","title":"…","lastActivityAt":…,"cwd":"…"}  {"cliSessionId":"…',
   '0x7F3A 0x9C1E 0x4B2D 0xE8C7 0x04AB 0x5BE0 0x71D4 0x2C9F 0xA0E3 0x66B1 0x3D58 0xF20C 0x8E47 0x19AA',
-  'local_*.json ▸ *.jsonl ▸ memory/MEMORY.md ▸ CLAUDE.md ▸ file-history/ ▸',
-  '>> PACK  >> VERIFY  >> STREAM  >> WRITE ~/.claude/projects  >> OK',
+  'local_*.json ▸ rollout-*.jsonl ▸ state.sqlite ▸ memory/ ▸ CLAUDE.md ▸ file-history/ ▸',
+  '>> PACK  >> VERIFY  >> STREAM  >> MERGE ~/会话方舟备份  >> OK',
 ];
-function screenRows(x,y0,step,col,cls,seed){const r=mulberry32(seed);let s='';
-  for(let i=0;i<8;i++)s+=`<g class="${cls}" opacity="0"><rect x="${x}" y="${(y0+i*step).toFixed(1)}" width="5" height="5" rx="1" fill="${col}" opacity=".8"/><rect x="${x+10}" y="${(y0+1+i*step).toFixed(1)}" width="${(50+r()*80).toFixed(0)}" height="3.4" rx="1.7" fill="${col}" opacity=".45"/></g>`;
+function screenRows(x,y0,step,seed){const r=mulberry32(seed);let s='';
+  for(let i=0;i<8;i++)s+=`<g class="row" opacity="1"><rect class="sr-d" x="${x}" y="${(y0+i*step).toFixed(1)}" width="5" height="5" rx="1"/><rect class="sr-b" x="${x+10}" y="${(y0+1+i*step).toFixed(1)}" width="${(50+r()*80).toFixed(0)}" height="3.4" rx="1.7"/></g>`;
   return s;}
+/** 一台电脑的图：笔记本或台式机，以 cx 为中心。 */
+function devMarkup(cx,kind,seed){
+  if(kind==='desktop')return `<g transform="translate(${cx} 386) scale(.82) translate(${-cx} -386)">
+    <rect x="${cx-94}" y="214" width="188" height="118" rx="7" class="frame"/><rect x="${cx-86}" y="222" width="172" height="102" rx="2" fill="url(#gScreen)"/>
+    <g class="rows">${screenRows(cx-78,230,10.8,seed)}</g>
+    <path d="M${cx-12} 332 L${cx-18} 350 H${cx+18} L${cx+12} 332" class="frame"/><rect x="${cx-64}" y="356" width="128" height="30" rx="8" class="frame"/>
+    <circle cx="${cx-48}" cy="371" r="2.2" class="led"/></g>`;
+  return `<g transform="translate(${cx} 365) scale(.82) translate(${-cx} -365)">
+    <rect x="${cx-92}" y="230" width="184" height="114" rx="7" class="frame"/><rect x="${cx-84}" y="238" width="168" height="98" rx="2" fill="url(#gScreen)"/>
+    <g class="rows">${screenRows(cx-76,246,10.6,seed)}</g>
+    <path d="M${cx-114} 344 H${cx+114} L${cx+134} 360 Q${cx+135} 365 ${cx+129} 365 H${cx-129} Q${cx-135} 365 ${cx-134} 360 Z" class="frame"/>
+    <rect x="${cx-22}" y="345" width="44" height="3.5" rx="1.7" class="notch"/></g>`;
+}
+/** 小图标（左栏用）：笔记本或台式机。 */
+function devIcon(kind){
+  return kind==='desktop'?'<rect x="5" y="3" width="30" height="19" rx="2"/><path d="M17 22l-1.5 4h9L23 22M12 27h16"/>'
+    :'<rect x="7" y="5" width="26" height="17" rx="2"/><path d="M3 24h34l-2 3H5z"/>';
+}
+const arcY=k=>k==='desktop'?239:248;
+function arcD(c){const l=[PT.L,arcY(MG.kinds&&MG.kinds.L)],r=[PT.R,arcY(MG.kinds&&MG.kinds.R)],a=MG.serving?r:l,b=MG.serving?l:r;return `M${a[0]} ${a[1]} Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`;}
+function setArcs(){
+  $('#arcA').setAttribute('d',arcD([650,-120]));$('#arcB').setAttribute('d',arcD([650,-190]));$('#arcC').setAttribute('d',arcD([650,-55]));
+  MG.lens=['#arcA','#arcB','#arcC'].map(s=>{try{return $(s).getTotalLength()||1;}catch(e){return 1;}});
+  const src=MG.serving?'R':'L',dst=MG.serving?'L':'R';
+  $('#emit').setAttribute('cx',PT[src]);$('#emit').setAttribute('cy',arcY(MG.kinds&&MG.kinds[src]));
+  $('#recv').setAttribute('cx',PT[dst]);$('#recv').setAttribute('cy',arcY(MG.kinds&&MG.kinds[dst]));
+  $('#doneMark').setAttribute('transform',`translate(${PT[dst]} 150)`);
+  mgProg(MG.pct);
+}
 (function buildMg(){
   let f='';for(let i=-14;i<=14;i++){const x=650+i*95;f+=`<line x1="${650+i*8}" y1="372" x2="${x}" y2="480"/>`;}
   for(const y of [380,392,408,428,452,480])f+=`<line x1="0" y1="${y}" x2="1300" y2="${y}"/>`;
   $('#floor').innerHTML=f;
-  $('#rowsL').innerHTML=screenRows(134,246,10.6,'#3ce8ff','full',9);
-  $('#rowsR').innerHTML=screenRows(1012,230,10.8,'#3ce8ff','full',11);
   ['tpA','tpB','tpC','tpD'].forEach((id,i)=>$('#'+id).textContent=(CODES[i]+'   ').repeat(3));
+  let p='';for(let i=0;i<18;i++)p+=`<g class="pkt" style="opacity:0"><rect class="pk-glow" x="-9" y="-6" width="18" height="12" rx="4" filter="url(#fPkt)"/><rect class="pk-core" x="-6" y="-3.5" width="12" height="7" rx="2"/></g>`;
+  $('#pkts').innerHTML=p;MG.pk=$$('#pkts .pkt');
 })();
-function arcD(c){const a=MG.dir>0?L:R,b=MG.dir>0?R:L;return `M${a[0]} ${a[1]} Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`;}
-function setArcs(){$('#arcA').setAttribute('d',arcD([650,-120]));$('#arcB').setAttribute('d',arcD([650,-190]));$('#arcC').setAttribute('d',arcD([650,-55]));}
+/** 两边的电脑：左边是另一台（拿它的备份），右边是这台；这台在发给别人时方向反过来。 */
 function mgRoles(){
-  const l=MG.dir>0,me=ST?ST.device.name:'本机',other=(typeof LN!=='undefined'&&LN.sel&&lnPeer(LN.sel)||{}).name||'另一台电脑';
-  $('#roleL').textContent=l?'SOURCE · 源设备':'TARGET · 这台';$('#roleL').setAttribute('fill',l?'#3ce8ff':'#a46bff');
-  $('#roleR').textContent=l?'TARGET · 目标设备':'SOURCE · 拿它的备份';$('#roleR').setAttribute('fill',l?'#a46bff':'#3ce8ff');
-  $('#nameL').textContent=me;$('#nameR').textContent=other;$('#selL').textContent=l?me:other;$('#selR').textContent=l?other:me;
-  $('#selRoleL').textContent=l?'SOURCE':'FROM';$('#selRoleR').textContent=l?'TARGET':'TO · 这台';
-  $$('#rowsL .full').forEach(g=>g.setAttribute('opacity',l?1:.25));$$('#rowsR .full').forEach(g=>g.setAttribute('opacity',l?.25:1));
+  const st=LN.st,me=st?st.name:(ST?ST.device.name:'这台电脑'),peer=LN.sel&&lnPeer(LN.sel),srv=MG.serving;
+  const other=srv?srv.name:(peer?peer.name:'另一台电脑');
+  $('#nameL').textContent=other;$('#nameR').textContent=me;
+  $('#roleL').textContent=srv?'TARGET · 来拿备份的电脑':'SOURCE · 拿它的备份';$('#roleL').setAttribute('class','devrole '+(srv?'dst':'src'));
+  $('#roleR').textContent=srv?'SOURCE · 这台在发送':'TARGET · 这台';$('#roleR').setAttribute('class','devrole '+(srv?'src':'dst'));
+  $('#selL').textContent=other;$('#selR').textContent=me;
+  $('#selRoleL').textContent=srv?'TO · 来拿的电脑':'FROM';$('#swapBtn').classList.toggle('rev',!!srv);$('#selRoleR').textContent=srv?'FROM · 这台':'TO · 这台';
+  const kinds={L:(srv?(lnPeer(srv.id)||{}).kind:peer&&peer.kind)||'laptop',R:(st&&st.kind)||'laptop'};
+  if(!MG.kinds||MG.kinds.L!==kinds.L||MG.kinds.R!==kinds.R||MG.kinds.srv!==!!srv){
+    MG.kinds={...kinds,srv:!!srv};
+    $('#devL').innerHTML=devMarkup(PT.L,kinds.L,9);$('#devR').innerHTML=devMarkup(PT.R,kinds.R,11);setArcs();
+  }
+  mgRows();
+}
+/** 屏幕上的数据行：发送的一方满的，接收的一方随进度填满。 */
+function mgRows(){
+  const src=MG.serving?'#devR':'#devL',dst=MG.serving?'#devL':'#devR',n=Math.round(MG.pct*8);
+  const recv=['transfer','merge','done','serve-send'].includes(MG.state);
+  $$(src+' .row').forEach(g=>g.setAttribute('opacity',1));
+  $$(dst+' .row').forEach((g,i)=>g.setAttribute('opacity',MG.state==='done'?1:recv&&i<n?1:.22));
+}
+function mgProg(p){
+  const el=$('#arcProg'),L=MG.lens[0]||1;
+  el.style.strokeDasharray=`${(L*clamp(p)).toFixed(1)} ${L.toFixed(1)}`;
 }
 function mgFrame(t){
-  [['tpA',0],['tpB',.4],['tpC',.75],['tpD',.2]].forEach(([id,ph],i)=>{const off=(((t*.02*(1+i*.15)+ph)%1.3)-.6)*100;$('#'+id).setAttribute('startOffset',off.toFixed(2)+'%');});
-  $('#arcDash').style.strokeDashoffset=(-t*20).toFixed(1);
+  [['tpA',0],['tpB',.4],['tpC',.75],['tpD',.2]].forEach(([id,ph],i)=>{const off=(((t*.02*(1+i*.15)+ph)%1.3)-.6)*100;$('#'+id).setAttribute('startOffset',(MG.serving?100-off-40:off).toFixed(2)+'%');});
+  $('#arcDash').style.strokeDashoffset=((MG.serving?1:-1)*t*20*(1+MG.flow*3)).toFixed(1);
+  const dt=Math.min(.1,Math.max(0,t-(MG.lastT||t)));MG.lastT=t;
+  if(MG.flow>0){
+    MG.ph+=dt*(.14+.55*MG.flow);
+    const n=Math.round(5+13*MG.flow),paths=[$('#arcA'),$('#arcB'),$('#arcC')];
+    MG.pk.forEach((g,i)=>{
+      if(i>=n){if(g.style.opacity!=='0')g.style.opacity='0';return;}
+      const k=i%3,u=((MG.ph*(1+k*.13))+i/n)%1,pt=paths[k].getPointAtLength(u*MG.lens[k]);
+      g.setAttribute('transform',`translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);g.style.opacity=(Math.sin(u*Math.PI)*.95).toFixed(2);
+    });
+  }else if(MG.pk.length&&MG.pk[0].style.opacity!=='0')MG.pk.forEach(g=>g.style.opacity='0');
+  // 对方在备份自己：发送一方的屏幕闪；合并中：接收一方的光点一跳一跳
+  const busySrc=MG.state==='prepare'||MG.state==='select'||MG.state==='serve-prep'||MG.state==='serve-select';
+  $('#emit').setAttribute('r',busySrc?(14+6*Math.sin(t*6)).toFixed(1):MG.flow>0?(15+3*Math.sin(t*9)).toFixed(1):'14');
+  $('#recv').setAttribute('r',MG.state==='merge'?(16+8*Math.abs(Math.sin(t*4))).toFixed(1):MG.flow>0?(14+3*Math.sin(t*9+1)).toFixed(1):'14');
+  if(busySrc&&Math.floor(t*8)!==MG.blink){MG.blink=Math.floor(t*8);const r=mulberry32(MG.blink);$$((MG.serving?'#devR':'#devL')+' .row').forEach(g=>g.setAttribute('opacity',r()>.35?1:.2));}
 }
+const MG_TEXT={idle:'待命 · STANDBY',connect:'连接中 · CONNECTING',prepare:'对方正在备份自己 · PREPARING',choose:'挑要同步的内容 · CHOOSE',
+  select:'对方在准备挑中的部分 · PACKING',transfer:'传输中 · TRANSFER',merge:'合进备份库 · MERGING',done:'完成 · DONE',fail:'没有完成 · FAILED',
+  'serve-prep':'先给这台备份一次 · PREPARING','serve-wait':'对方在挑要同步的内容 · WAITING','serve-select':'准备挑中的部分 · PACKING','serve-send':'发送中 · SENDING','serve-done':'发送完成 · SENT'};
+/** 切换舞台状态：文字、动画、下面的卡片。 */
+function mgSet(state,extra={}){
+  MG.state=state;Object.assign(MG,extra);
+  const flow={transfer:MG.flow||.25,'serve-send':.45}[state];MG.flow=flow||0;
+  if(!['transfer','merge','done','serve-send','serve-done'].includes(state))MG.pct=0;
+  if(state==='done'||state==='serve-done')MG.pct=1;
+  const stg=$('#mgStage');stg.className='panel mg-stage st-'+state+(['connect','prepare','choose','select','transfer','merge','serve-prep','serve-wait','serve-select','serve-send'].includes(state)?' active':'')+(state==='done'||state==='serve-done'?' finished':'');
+  const name=(MG.served&&MG.served.name)||'';
+  $('#mgStatus').textContent=(state.startsWith('serve')&&name?`「${name}」`:'')+MG_TEXT[state];
+  $('#mgPct').textContent=['transfer','merge','done','serve-send','serve-done'].includes(state)?(state==='serve-send'?(MG.sent?MG.sent+' 个文件':'…'):Math.round(MG.pct*100)+'%'):'';
+  if(!['transfer','serve-send'].includes(state))$('#mgFile').textContent=extra.file||'';
+  mgProg(MG.pct);mgRows();renderChan();
+}
+
+/* ---------- 下面的卡片：Claude Code、Codex、文件、速率 ---------- */
 function renderChan(){
-  if(!ST)return;const v=ST.vault,s=ST.status,tx=bytes(v.transcriptBytes);
-  const CH=[['聊天正文','#3ce8ff',tx.s],['会话列表','#a46bff',s.sessions.length+' 条'],['项目记忆','#35ffb4',v.memoryFiles+' 个'],['文件快照','#ffbf4a',v.fileHistoryFiles.toLocaleString('en-US')+' 个'],['全局规则','#ff4fb0',v.claudeMd?'1 个':'0 个']];
-  $('#chan').innerHTML=CH.map(c=>`<div class="panel ch"><div class="t" style="color:${c[1]}"><i></i><span style="color:var(--text)">${c[0]}</span><em>待传</em></div>
-    <div class="val"><b>${c[2]}</b></div><div class="bar"><i style="width:0;background:${c[1]}"></i></div></div>`).join('')
-    +`<div class="panel speed"><div class="k">传输速率 · THROUGHPUT</div><b>0<u>MB/s</u></b><div class="eta">等待另一台电脑</div></div>`;
+  const P=MG.prog,cat=MG.cat,st=MG.state;
+  const card=(key,name,col,cls)=>{
+    let val='—',sub='',em='',pct=0;
+    if(P&&['transfer','merge','done'].includes(st)){
+      const p=P.parts&&P.parts[key];
+      if(!p||!p.files&&!(MG.sel&&MG.sel[key]!=='none')){em='没选';val='—';sub='这次不同步';}
+      else{pct=p.total?p.got/p.total:1;em=st==='merge'?'合并中':st==='done'?'已合进备份库':pct>=1?'已传完':'传输中';
+        val=`${bytes(p.got).s}<small> / ${bytes(p.total).s}</small>`;sub=p.files?`${p.done||0} / ${p.files} 个文件要传`:'没变化，直接用本机的';}
+    }else if(cat&&['choose','select'].includes(st)){
+      const c=cat[key];em=MG.sel?(MG.sel[key]==='none'?'没选':MG.sel[key]==='all'?'全部':'部分'):'可选';
+      val=c?`${c.n}<small> 条会话</small>`:'—';sub=c?`对方备份里 · ${bytes(c.bytes).s}`:'对方没有';
+    }else{
+      em='待命';
+      if(key==='claude'&&ST&&ST.status){val=`${ST.status.sessions.length}<small> 条会话</small>`;sub='这台的备份库';}
+      else if(key==='codex'&&ST&&ST.codex&&ST.codex.backup){val=`${ST.codex.backup.visible||0}<small> 条会话</small>`;sub='这台的备份库';}
+      else{val='—';sub='这台还没有备份';}
+    }
+    return `<div class="panel ch ${cls}"><div class="t"><i></i><span>${name}</span><em>${em}</em></div>
+      <div class="val"><b>${val}</b></div><div class="sub">${esc(sub)}</div><div class="bar"><i style="width:${(clamp(pct)*100).toFixed(1)}%"></i></div></div>`;
+  };
+  let files='—',fsub='',mbps=0,eta=st==='prepare'?'等对方备份完':st==='choose'?'等你挑选':st==='merge'?'合并中':st==='done'?'完成':'等待另一台电脑';
+  if(P&&['transfer','merge','done'].includes(st)){
+    const d=(P.parts?(P.parts.claude.done||0)+(P.parts.codex.done||0):0);files=`${d}<small> / ${P.files||0}</small>`;fsub=P.all>P.files?`另有 ${P.all-P.files} 个没变化，直接用本机的`:'个文件要传';
+    const sec=Math.max(.5,(Date.now()-LN.t0)/1000);mbps=(P.got||0)/1048576/sec;
+    if(st==='transfer'&&mbps>0&&P.total>P.got)eta=`还要约 ${fmtSec((P.total-P.got)/1048576/mbps)}`;
+  }else if(st.startsWith('serve')){files=`${MG.sent||0}<small> 个</small>`;fsub=st==='serve-send'?'正在发给对方':st==='serve-done'?'已经发完':'等对方开始拿';eta=MG_TEXT[st].split(' · ')[0];}
+  $('#chan').innerHTML=card('claude','Claude Code','var(--cyan)','c-claude')+card('codex','Codex','var(--violet)','c-codex')
+    +`<div class="panel ch c-files"><div class="t"><i></i><span>文件 · FILES</span></div><div class="val"><b>${files}</b></div><div class="sub">${esc(fsub)}</div></div>`
+    +`<div class="panel speed"><div class="k">传输速率 · THROUGHPUT</div><b>${mbps.toFixed(1)}<u>MB/s</u></b><div class="eta">${esc(eta)}</div></div>`;
 }
-setArcs();
+const fmtSec=s=>s<60?`${Math.ceil(s)} 秒`:s<3600?`${Math.ceil(s/60)} 分钟`:`${(s/3600).toFixed(1)} 小时`;
 VIEWS.migrate={frame:mgFrame,enter(){mgRoles();renderChan();lnLoad().then(()=>{if(Date.now()-LN.scanAt>8000)lnScan(true);});}};
 
 /* ---------- 局域网：开关、配对、搜索、同步 ---------- */
@@ -654,7 +785,8 @@ const LN={st:null,found:[],sel:null,scanning:false,scanAt:0,pulling:false,t0:0,p
 function lnPeer(id){
   const p=(LN.st&&LN.st.peers||[]).find(x=>x.id===id),f=LN.found.find(x=>x.id===id);
   if(!p&&!f)return null;
-  return {id,name:(f&&f.name)||(p&&p.name)||'另一台电脑',host:(f&&f.host)||(p&&p.host),port:(f&&f.port)||(p&&p.port),paired:!!p,online:!!f,lastSync:p&&p.lastSync};
+  return {id,name:(f&&f.name)||(p&&p.name)||'另一台电脑',host:(f&&f.host)||(p&&p.host),port:(f&&f.port)||(p&&p.port),paired:!!p,online:!!f,
+    lastSync:p&&p.lastSync,kind:(f&&f.kind)||(p&&p.kind)||'',lastApps:p&&p.lastApps,v:f&&f.v,pairing:!!(f&&f.pairing)};
 }
 async function lnLoad(){try{LN.st=await call('lanState');}catch(e){LN.st=null;}lnRender();}
 async function lnScan(quiet){
@@ -670,24 +802,31 @@ function lnRender(){
   if(!st){$('#lnPeers').innerHTML='<div class="ln-empty">读取中…</div>';return;}
   $('#lnSw').classList.toggle('on',st.enabled&&st.running);
   $('#lnDot').className='dot'+(st.running?' pulse':' amber');
-  $('#lnTag').textContent=st.serving?`「${st.serving.name}」正在从这台同步…`:st.running?'允许其他电脑来同步 · 已打开':'允许其他电脑来同步';
-  $('#lnMe').textContent=st.name;
-  $('#lnAddr').textContent=st.running?`${st.addresses.join('、')||'没有网络'} · 端口 ${st.port}`:'没有打开「允许其他电脑来同步」：别的电脑找不到这台';
-  const ids=[...new Set([...(st.peers||[]).map(p=>p.id),...LN.found.map(f=>f.id)])];
-  const list=ids.map(lnPeer).filter(Boolean).sort((a,b)=>(b.paired-a.paired)||(b.online-a.online));
-  if(LN.sel&&!lnPeer(LN.sel))LN.sel=null;
-  if(!LN.sel){const d=list.find(p=>p.paired&&p.online)||list.find(p=>p.paired);if(d)LN.sel=d.id;}
-  $('#lnPeers').innerHTML=list.map(p=>`<div class="ln-p${p.id===LN.sel?' sel':''}" data-id="${esc(p.id)}"><i class="dot${p.online?' on':''}"></i>
-    <div><b>${esc(p.name)}</b><small>${p.online?esc(p.host)+' · 在线':'现在没找到'} · ${p.paired?'已配对'+(p.lastSync?' · 上次同步 '+ago(Date.now()-p.lastSync):''):'还没配对'}</small></div>
-    ${p.paired?`<button class="btn sm" data-un="${esc(p.id)}" title="取消配对后，两台都不能再互相拿备份，要重新配对">取消配对</button>`:`<button class="btn sm" data-pair="${esc(p.id)}">配对</button>`}</div>`).join('')
-    ||'<div class="ln-empty">还没有配对过的电脑。<br>两台都打开会话方舟：一台打开右上角的开关、点「配对新电脑」；<br>另一台点「搜索附近的电脑」，选中它点「配对」，输入配对码。</div>';
+  $('#lnTag').textContent=st.serving?`「${st.serving.name}」正在从这台同步`:st.running?'允许其他电脑来同步 · 已打开':'允许其他电脑来同步';
+  $('#lnMe').textContent=st.name;$('#meIco').innerHTML=devIcon(st.kind);
+  $('#lnAddr').textContent=st.running?`${st.addresses.join('、')||'没有网络'} · 端口 ${st.port}`:'没打开开关：别的电脑找不到这台';
+  const paired=(st.peers||[]).map(p=>lnPeer(p.id)).filter(Boolean).sort((a,b)=>(b.online-a.online)||((b.lastSync||0)-(a.lastSync||0)));
+  const near=LN.found.filter(f=>!(st.peers||[]).some(p=>p.id===f.id)).map(f=>lnPeer(f.id)).filter(Boolean);
+  if(LN.sel&&!paired.some(p=>p.id===LN.sel))LN.sel=null;
+  if(!LN.sel){const d=paired.find(p=>p.online)||paired[0];if(d)LN.sel=d.id;}
+  const ico=k=>`<svg class="pi" viewBox="0 0 40 30">${devIcon(k)}</svg>`;
+  $('#lnPairedN').textContent=paired.length?paired.length+' 台':'';
+  $('#lnPeers').innerHTML=paired.map(p=>`<div class="ln-p${p.id===LN.sel?' sel':''}${p.online?' online':''}" data-id="${esc(p.id)}">${ico(p.kind)}
+    <div><b>${esc(p.name)}</b><small>${st.serving&&st.serving.id===p.id?'<i class="dot on"></i>正在从这台拿备份':`<i class="dot${p.online?' on':''}"></i>${p.online?'在线':'现在没找到'}${p.lastSync?' · 上次同步 '+ago(Date.now()-p.lastSync):' · 还没同步过'}`}</small></div>
+    <button class="ln-x" data-un="${esc(p.id)}" title="取消配对：取消以后两台都不能再互相拿备份，要重新配对">✕</button></div>`).join('')
+    ||'<div class="ln-empty">还没有配对过的电脑。<br>两台都打开会话方舟：一台打开上面的开关、点「配对新电脑」；另一台点「搜索附近的电脑」，在「附近的电脑」里点「配对」，输入配对码。</div>';
+  $('#lnNearN').textContent=near.length?near.length+' 台':'';
+  $('#lnNear').innerHTML=near.map(p=>`<div class="ln-p" data-id="${esc(p.id)}">${ico(p.kind)}
+    <div><b>${esc(p.name)}</b><small>${esc(p.host||'')}${p.v<2?' · 旧版本，要先更新':''}${p.pairing?' · 正在等配对':''}</small></div>
+    <button class="btn sm" data-pair="${esc(p.id)}">配对</button></div>`).join('')
+    ||`<div class="ln-empty sm">${LN.scanAt?'没找到还没配对的电脑':'点下面的「搜索附近的电脑」'}</div>`;
   $$('#lnPeers .ln-p').forEach(el=>el.onclick=ev=>{if(ev.target.closest('button'))return;LN.sel=el.dataset.id;SFX.tick();lnRender();});
-  $$('#lnPeers [data-pair]').forEach(b=>b.onclick=()=>lnPairWith(lnPeer(b.dataset.pair)));
+  $$('#lnNear [data-pair]').forEach(b=>b.onclick=()=>lnPairWith(lnPeer(b.dataset.pair)));
   $$('#lnPeers [data-un]').forEach(b=>b.onclick=()=>lnUnpair(lnPeer(b.dataset.un)));
   const sel=LN.sel&&lnPeer(LN.sel);
-  const g=$('#mgGo');g.disabled=LN.pulling||!sel||!sel.paired;
-  g.textContent=LN.pulling?'同步中…':!sel?'先选一台电脑':!sel.paired?'先配对':`从「${sel.name}」同步过来`;
-  const nb=$('#lnBadge');if(st.serving){nb.style.display='';nb.textContent='发送中';}else nb.style.display='none';
+  const g=$('#mgGo');g.disabled=LN.pulling||!sel||!!st.serving;
+  g.textContent=LN.pulling?'同步中…':st.serving?'这台正在发送…':!sel?'先配对一台电脑':`从「${sel.name}」同步过来`;
+  const nb=$('#lnBadge');if(st.serving){nb.style.display='';nb.textContent='发送';}else nb.style.display='none';
   mgRoles();
 }
 $('#lnSw').onclick=async()=>{
@@ -702,9 +841,9 @@ $('#lnPairBtn').onclick=async()=>{
   try{r=await call('lanPairBegin');}catch(e){toast('没能开始配对',e.message,'warn',7000);return;}
   await lnLoad();
   const p=modal('配对新电脑','PAIRING',
-    `<p>在另一台电脑上打开会话方舟 → 局域网同步 → 搜索附近的电脑，选中「<b>${esc(LN.st.name)}</b>」点「配对」，输入下面的配对码：</p>
-     <div class="ln-code">${esc(r.code)}</div><p style="text-align:center;color:var(--dim)" id="lnLeft">10 分钟内有效 · 只能用一次</p>
-     <div class="note">配对以后，那台电脑可以随时来拿这台的备份（只要这台开着会话方舟、打开了开关）。不认识的电脑不要给它配对码。</div>`,
+    `<p>在另一台电脑上打开会话方舟 → 局域网同步 → 搜索附近的电脑，在「附近的电脑」里找到「<b>${esc(LN.st.name)}</b>」点「配对」，输入下面的配对码：</p>
+     <div class="ln-code">${String(r.code).split('').map(d=>`<i>${esc(d)}</i>`).join('')}</div><p style="text-align:center;color:var(--dim)" id="lnLeft">10 分钟内有效 · 只能用一次</p>
+     <div class="note">配对以后，那台电脑可以随时来拿这台的备份（只要这台开着会话方舟、打开了开关）。不认识的电脑不要给它配对码；输错 5 次这个配对码就作废。</div>`,
     [{label:'取消',value:'cancel'}]);
   const timer=setInterval(()=>{
     const left=Math.max(0,r.expires-Date.now()),el=$('#lnLeft');
@@ -718,14 +857,20 @@ $('#lnPairBtn').onclick=async()=>{
 };
 async function lnPairWith(peer,manual=false){
   if(!peer&&!manual)return;
-  const v=await modal('输入配对码','PAIR',
-    `${manual?`<p>另一台电脑的地址（在那台的局域网同步页能看到，比如 192.168.1.8 和端口 47817）：</p><input class="ln-in" id="lnHost" placeholder="192.168.1.8:47817" spellcheck="false">`:`<p>和「<b>${esc(peer.name)}</b>」配对。</p>`}
-     <p>在${manual?'那台电脑':'「'+esc(peer.name)+'」'}上点「配对新电脑」，把它显示的 8 位配对码输进来：</p>
-     <input class="ln-in" id="lnCode" placeholder="XXXX-XXXX" maxlength="12" autocomplete="off" spellcheck="false">`,
+  const p=modal('输入配对码','PAIR',
+    `${manual?`<p>另一台电脑的地址（在那台的局域网同步页左上角能看到，比如 192.168.1.8 和端口 47817）：</p><input class="ln-in" id="lnHost" placeholder="192.168.1.8:47817" spellcheck="false">`:`<p>和「<b>${esc(peer.name)}</b>」配对。</p>`}
+     <p>在${manual?'那台电脑':'「'+esc(peer.name)+'」'}上点「配对新电脑」，把它显示的 <b>4 位数字</b>输进来：</p>
+     <input class="ln-in pin" id="lnCode" placeholder="····" maxlength="4" inputmode="numeric" autocomplete="off" spellcheck="false">`,
     [{label:'取消',value:'no'},{label:'配对',primary:true,value:'yes'}]);
+  const inp=$('#lnCode');
+  if(inp){setTimeout(()=>(manual?$('#lnHost'):inp).focus(),60);
+    inp.oninput=()=>{inp.value=inp.value.replace(/[０-９]/g,d=>String.fromCharCode(d.charCodeAt(0)-0xFEE0)).replace(/\D/g,'').slice(0,4);};
+    inp.onkeydown=ev=>{if(ev.key==='Enter'){const b=$('#mA button[data-i="1"]');if(b)b.click();}};}
+  const v=await p;
   if(v!=='yes')return;
   // 对话框关掉以后输入框还在（只是隐藏），值还能读到
   const code=($('#lnCode')||{}).value||'';
+  if(!/^\d{4}$/.test(code)){toast('配对码不对','配对码是 4 位数字','warn',5000);return;}
   let host=peer&&peer.host,port=peer&&peer.port;
   if(manual){const m=/^\s*([0-9.]+|[A-Za-z0-9.-]+)\s*[:：]\s*(\d{2,5})\s*$/.exec(($('#lnHost')||{}).value||'');
     if(!m){toast('地址不对','要写成「IP:端口」，比如 192.168.1.8:47817','warn',6000);return;}host=m[1];port=+m[2];}
@@ -743,54 +888,225 @@ async function lnUnpair(peer){
   if(v!=='yes')return;
   try{LN.st=await call('lanUnpair',peer.id);if(LN.sel===peer.id)LN.sel=null;lnRender();}catch(e){toast('没有取消',e.message,'warn',6000);}
 }
-function lnSpeed(mbps,eta,label){
-  const sp=$('#chan .speed');if(!sp)return;
-  sp.querySelector('b').innerHTML=`${mbps.toFixed(1)}<u>MB/s</u>`;sp.querySelector('.eta').textContent=eta||label||'';
+
+/* ---------- 挑要同步的内容：整个 App、某几个项目、某几条对话 ---------- */
+const APPS={claude:{name:'Claude Code',items:'sessions',unit:'条对话'},codex:{name:'Codex',items:'threads',unit:'条对话'}};
+let PK=null;
+function pkInit(prep){
+  const cat=prep.catalog||{};
+  const st={};
+  for(const app of ['claude','codex']){
+    const c=cat[app],ok=!!(c&&c.ok&&Array.isArray(c.projects));
+    const groups=ok?c.projects:[];
+    const chk=new Set(),pchk=new Set();
+    for(const g of groups){for(const it of g[APPS[app].items]||[])chk.add(it.id);pchk.add(g.key);}
+    const has=(prep.apps[app]||{}).files>0;
+    const on=has&&(!prep.lastApps||prep.lastApps[app]!==false);
+    st[app]={ok,groups,chk,pchk,glob:true,global:ok?c.global:null,has,on,bytes:(prep.apps[app]||{}).bytes||0,
+      n:ok?groups.reduce((n,g)=>n+(g[APPS[app].items]||[]).length,0):null};
+  }
+  PK={prep,st,tab:st.codex.has&&!st.claude.has?'codex':'claude',q:'',open:new Set()};
+  if(!st[PK.tab].has&&st.codex.has)PK.tab='codex';
 }
+/** 一个项目的勾选状态：all / some / none。 */
+function pkGroupState(s,g,app){
+  const items=g[APPS[app].items]||[];
+  if(!items.length)return s.pchk.has(g.key)?'all':'none';
+  const n=items.filter(i=>s.chk.has(i.id)).length;
+  return n===0?'none':n===items.length&&s.pchk.has(g.key)?'all':'some';
+}
+/** 整理成发给主进程的格式：'all'、'none'，或者 {projects, sessions/threads, global}。 */
+function pkSel(app){
+  const s=PK.st[app];
+  if(!s.on||!s.has)return 'none';
+  if(!s.ok)return 'all';
+  const projects=[],ids=[];let every=true;
+  for(const g of s.groups){
+    const k=pkGroupState(s,g,app);
+    if(k==='all')projects.push(g.key);
+    else{every=false;if(k==='some')for(const it of g[APPS[app].items]||[])if(s.chk.has(it.id))ids.push(it.id);}
+  }
+  if(every&&(s.glob||!s.global||!s.global.bytes))return 'all';
+  if(!projects.length&&!ids.length&&!s.glob)return 'none';
+  return {projects,[APPS[app].items]:ids,global:s.glob};
+}
+function pkStats(app){
+  const s=PK.st[app],v=pkSel(app);
+  if(v==='none')return {v,n:0,p:0,bytes:0};
+  if(!s.ok)return {v,n:null,p:null,bytes:s.bytes};
+  let n=0,p=0,b=0;
+  for(const g of s.groups){const k=pkGroupState(s,g,app);if(k==='none')continue;
+    const items=g[APPS[app].items]||[];
+    if(k==='all'){n+=items.length;p++;b+=g.bytes;}else for(const it of items)if(s.chk.has(it.id)){n++;b+=it.bytes||0;}}
+  if(s.glob&&s.global)b+=s.global.bytes||0;
+  // 全部：按对方整个清单算（图片、数据库这些不归哪个项目的也算上）
+  return {v,n,p,bytes:v==='all'?s.bytes:b};
+}
+function pkRender(){
+  if(!PK||!$('#pkList'))return;
+  const app=PK.tab,s=PK.st[app],q=PK.q.trim().toLowerCase();
+  $$('#pkApps .pk-app').forEach(el=>{const a=el.dataset.app,x=PK.st[a],t=pkStats(a);
+    el.classList.toggle('cur',a===app);el.classList.toggle('off',!x.on||!x.has);
+    el.querySelector('.pk-c').className='pk-c '+(!x.has||!x.on?'none':t.v==='all'?'all':t.v==='none'?'none':'some');
+    el.querySelector('small').textContent=!x.has?'对方没有这部分':!x.on?'这次不同步':t.v==='all'?`全部 · ${x.n!=null?x.n+' 条 · ':''}${bytes(x.bytes).s}`:`已选 ${t.n} 条 · 约 ${bytes(t.bytes).s}`;});
+  let h='';
+  if(!s.has)h=`<div class="pk-msg">对方的备份库里没有 ${APPS[app].name} 的会话。</div>`;
+  else if(!s.ok)h=`<div class="pk-msg">${PK.prep.v<2?`「${esc(PK.prep.from)}」上的会话方舟是旧版本，只能整个 ${APPS[app].name} 一起同步。<br>把它也更新到最新版，就能挑项目、挑对话了。`:`这部分现在读不出会话列表（那台的备份可能正在写），只能整个同步。`}<br><br>勾上上面的「${APPS[app].name}」就是全部同步。</div>`;
+  else{
+    for(const g of s.groups){
+      const items=g[APPS[app].items]||[];
+      const hit=!q||g.name.toLowerCase().includes(q)||(g.path||'').toLowerCase().includes(q)||items.some(i=>(i.title||'').toLowerCase().includes(q));
+      if(!hit)continue;
+      const k=pkGroupState(s,g,app),open=PK.open.has(g.key)||!!q;
+      h+=`<div class="pk-g${open?' open':''}" data-k="${esc(g.key)}"><button class="pk-x" title="展开">▸</button><i class="pk-c ${k}" data-gk="${esc(g.key)}"></i>
+        <b title="${esc(g.path||'')}">${esc(g.name)}</b><span class="pk-n">${items.length} ${APPS[app].unit}${g.hidden?` <u title="子任务、空会话等，左侧栏里看不到的；整个项目勾上时一起同步">+${g.hidden}</u>`:''}</span><em>${bytes(g.bytes).s}</em><time>${g.ms?ago(Date.now()-g.ms):''}</time></div>`;
+      if(open){
+        for(const it of items){
+          if(q&&!(it.title||'').toLowerCase().includes(q)&&!g.name.toLowerCase().includes(q))continue;
+          const tags=(it.archived?'<u>已归档</u>':'')+(it.subs?`<u title="同步时连子任务一起">+${it.subs} 子任务</u>`:'');
+          h+=`<div class="pk-i" data-id="${esc(it.id)}" data-g="${esc(g.key)}"><i class="pk-c ${s.chk.has(it.id)?'all':'none'}"></i><span title="${esc(it.title)}">${esc(it.title)}</span><small class="pk-tg">${tags}</small><em>${bytes(it.bytes).s}</em><time>${it.ms?fmtStamp(it.ms):''}</time></div>`;
+        }
+      }
+    }
+    if(!h)h='<div class="pk-msg">没有找到对得上的项目或对话。</div>';
+    if(s.global&&!q)h+=`<div class="pk-g pk-glob"><span class="pk-x"></span><i class="pk-c ${s.glob?'all':'none'}" data-glob="1"></i><b>全局设置</b><span class="pk-n">${esc(s.global.label||'')}</span><em>${bytes(s.global.bytes||0).s}</em><time></time></div>`;
+  }
+  $('#pkList').innerHTML=h;$('#pkList').classList.toggle('off',!s.on||!s.has);
+  const a=pkStats('claude'),b=pkStats('codex');
+  const part=(name,t)=>t.v==='none'?'':t.v==='all'?`${name} 全部`:`${name} ${t.p?t.p+' 个整项目、':''}${t.n} 条`;
+  const txt=[part('Claude Code',a),part('Codex',b)].filter(Boolean).join('；');
+  $('#pkSum').innerHTML=txt?`已选：${esc(txt)} · 约 <b>${bytes(a.bytes+b.bytes).s}</b>（没变的文件不用再传）`:'<span class="warn">还没选要同步的内容</span>';
+  const go=$('#mA button[data-i="1"]');if(go)go.disabled=!txt;
+}
+function pkBind(){
+  $('#pkApps').onclick=ev=>{
+    const el=ev.target.closest('.pk-app');if(!el)return;const a=el.dataset.app,x=PK.st[a];SFX.tick();
+    if(ev.target.closest('.pk-c')){if(x.has)x.on=!x.on;}else PK.tab=a;
+    pkRender();
+  };
+  $('#pkQ').oninput=ev=>{PK.q=ev.target.value;pkRender();};
+  $('#pkAll').onclick=()=>pkSetAll(true);$('#pkNone').onclick=()=>pkSetAll(false);
+  $('#pkList').onclick=ev=>{
+    const app=PK.tab,s=PK.st[app];if(!s.ok||!s.on)return;
+    const c=ev.target.closest('.pk-c');
+    if(c&&c.dataset.glob){s.glob=!s.glob;SFX.tick();pkRender();return;}
+    if(c&&c.dataset.gk!=null){
+      const g=s.groups.find(x=>x.key===c.dataset.gk);if(!g)return;
+      const on=pkGroupState(s,g,app)!=='all';
+      for(const it of g[APPS[app].items]||[])on?s.chk.add(it.id):s.chk.delete(it.id);
+      on?s.pchk.add(g.key):s.pchk.delete(g.key);SFX.tick();pkRender();return;
+    }
+    const row=ev.target.closest('.pk-i');
+    if(row){const id=row.dataset.id,g=s.groups.find(x=>x.key===row.dataset.g);
+      if(s.chk.has(id)){s.chk.delete(id);if(g)s.pchk.delete(g.key);}
+      else{s.chk.add(id);if(g&&(g[APPS[app].items]||[]).every(i=>s.chk.has(i.id)))s.pchk.add(g.key);}
+      SFX.tick();pkRender();return;}
+    const gr=ev.target.closest('.pk-g');
+    if(gr&&!gr.classList.contains('pk-glob')){const k=gr.dataset.k;PK.open.has(k)?PK.open.delete(k):PK.open.add(k);pkRender();}
+  };
+}
+function pkSetAll(on){
+  const app=PK.tab,s=PK.st[app];if(!s.has)return;
+  s.on=true;
+  for(const g of s.groups){for(const it of g[APPS[app].items]||[])on?s.chk.add(it.id):s.chk.delete(it.id);on?s.pchk.add(g.key):s.pchk.delete(g.key);}
+  s.glob=on;SFX.tick();pkRender();
+}
+/** 弹出挑选框。返回挑好的内容，取消返回 null。 */
+async function lnPick(prep){
+  pkInit(prep);
+  const appCard=a=>`<button class="pk-app" data-app="${a}"><i class="pk-c all"></i><b>${APPS[a].name}</b><small></small></button>`;
+  const p=modal(`从「${prep.from}」同步哪些？`,'CHOOSE',
+    `<p>挑好以后传过来，<b>合进这台的备份库</b>：两边的会话都留着，同一条取较新的。只动这台的备份库，不动这台的 Claude、Codex；拿到以后再决定要不要同步进来。</p>
+     <div class="pk-apps" id="pkApps">${appCard('claude')}${appCard('codex')}</div>
+     <div class="pk-tools"><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="pkQ" placeholder="搜索项目、对话标题…" spellcheck="false"></label>
+       <button class="btn sm" id="pkAll">全选</button><button class="btn sm" id="pkNone">全不选</button></div>
+     <div class="pk-list" id="pkList"></div>
+     <div class="pk-sum" id="pkSum"></div>`,
+    [{label:'取消',value:'no'},{label:'开始同步',primary:true,value:'yes'}],{cls:'wide'});
+  pkBind();pkRender();
+  const v=await p;
+  if(v!=='yes'||!PK)return null;
+  const sel={claude:pkSel('claude'),codex:pkSel('codex')};
+  MG.sel={claude:typeof sel.claude==='string'?sel.claude:'some',codex:typeof sel.codex==='string'?sel.codex:'some'};
+  PK=null;
+  return sel.claude==='none'&&sel.codex==='none'?null:sel;
+}
+
 $('#mgGo').onclick=async()=>{
   const peer=LN.sel&&lnPeer(LN.sel);if(!peer||!peer.paired||LN.pulling)return;
-  const v=await modal(`从「${peer.name}」同步过来`,'LAN SYNC',
-    `<p>「${esc(peer.name)}」会先给自己备份一次 Claude 和 Codex，然后把备份发过来，<b>合进这台的备份库</b>（两边的会话都留着，同一条取较新的）。</p>
-     <p>这一步只动这台的备份库，不动这台的 Claude、Codex。拿到以后再决定要不要同步进来。</p>
-     <div class="note">那台电脑要开着会话方舟、打开「允许其他电脑来同步」。第一次会把全部备份传过来，可能要几分钟；以后只传变了的部分。</div>`,
-    [{label:'取消',value:'no'},{label:'开始',primary:true,value:'yes'}]);
-  if(v!=='yes')return;
-  LN.pulling=true;LN.t0=Date.now();lnRender();SFX.whoosh();
-  $('#mgStatus').textContent='连接中 · CONNECTING';
+  LN.pulling=true;MG.prog=null;MG.cat=null;MG.sel=null;lnRender();SFX.whoosh();
+  mgSet('connect');
+  let prep;
+  try{prep=await call('lanPrepare',peer.id);}
+  catch(e){LN.pulling=false;mgSet('fail');lnRender();toast('连不上',e.message,'warn',10000);return;}
+  const c=prep.catalog||{},cnt=a=>{const x=c[a];return x&&x.ok?{n:x.projects.reduce((n,g)=>n+(g[APPS[a].items]||[]).length,0),bytes:prep.apps[a].bytes}:prep.apps[a].files?{n:'—',bytes:prep.apps[a].bytes}:null;};
+  MG.cat={claude:cnt('claude'),codex:cnt('codex')};
+  mgSet('choose');
+  if(!prep.apps.claude.files&&!prep.apps.codex.files){
+    call('lanCancel').catch(()=>{});LN.pulling=false;mgSet('idle');lnRender();
+    toast('对方没有可同步的内容',`「${prep.from}」的备份库里还没有 Claude 或 Codex 的备份`,'warn',8000);return;
+  }
+  const sel=await lnPick(prep);
+  if(!sel){call('lanCancel').catch(()=>{});LN.pulling=false;mgSet('idle');lnRender();return;}
+  LN.t0=Date.now();mgSet('select');
   try{
-    const r=await call('lanPull',peer.id);
-    LN.pulling=false;$('#mgStatus').textContent='完成 · DONE';lnSpeed(0,'完成');
+    const r=await call('lanPull',sel);
+    LN.pulling=false;mgSet('done');SFX.ok&&SFX.ok();
     await refresh();await lnLoad();
     const cx=r.codex,cl=r.claude;
+    const bt=[];if(cx)bt.push({label:'Codex 同步到这台',value:'codex'});if(cl)bt.push({label:'Claude 一键同步',value:'claude'});
+    if(bt.length)bt[0].primary=true;
     const act=await modal('拿到了','RECEIVED',
-      `<p>已经把「${esc(r.from)}」的备份合进这台的备份库。传了 <b>${r.downloaded}</b> 个文件（${bytes(r.bytes).s}），${r.cloned} 个没变的直接用本机的。</p>
-       <div class="big"><div><b>${cx?cx.added:0}</b>Codex 新会话</div><div><b>${cx?cx.updated:0}</b>Codex 更新</div><div><b>${cl?cl.files:0}</b>Claude 新/更新文件</div></div>
+      `<p>已经把「${esc(r.from)}」${r.sel&&(r.sel.claude==='some'||r.sel.codex==='some')?'挑中的部分':'的备份'}合进这台的备份库。传了 <b>${r.downloaded}</b> 个文件（${bytes(r.bytes).s}），${r.cloned} 个没变的直接用本机的。</p>
+       <div class="big"><div><b>${cx?cx.added:'—'}</b>Codex 新会话</div><div><b>${cx?cx.updated:'—'}</b>Codex 更新</div><div><b>${cl?cl.files:'—'}</b>Claude 新/更新文件</div></div>
        <p>下一步：把备份库合进这台电脑，就能接着聊了。</p>`,
-      [{label:'以后再说',value:'no'},{label:'Claude 一键同步',value:'claude'},{label:'Codex 同步到这台',primary:true,value:'codex'}]);
+      [{label:'以后再说',value:'no'},...bt.reverse()]);
     if(act==='codex'){go('codex');cxRestore();}
     else if(act==='claude'){go('sync');VIEWS.sync.primary&&VIEWS.sync.primary();}
   }catch(e){
-    LN.pulling=false;$('#mgStatus').textContent='没有完成 · FAILED';lnSpeed(0,'');lnRender();
+    LN.pulling=false;mgSet('fail');lnRender();
     toast('同步没有完成',e.message,'warn',10000);
   }
 };
 if(ARK){
   ARK.onProgress(p=>{
     if(p.op!=='lan')return;
-    const st=$('#mgStatus');
-    if(p.phase==='connect')st.textContent=`连接「${p.peer}」· CONNECTING`;
-    else if(p.phase==='prepare'){st.textContent=`「${p.peer}」正在备份自己 · PREPARING`;lnSpeed(0,'等对方备份完');}
+    if(p.phase==='connect')mgSet('connect');
+    else if(p.phase==='prepare')mgSet('prepare');
+    else if(p.phase==='select')mgSet('select');
     else if(p.phase==='transfer'){
-      const got=p.got||0,total=p.total||0,sec=Math.max(.5,(Date.now()-LN.t0)/1000);
-      st.textContent=`传输中 · ${total?Math.round(got/total*100):100}%`;
-      const mbps=got/1048576/sec,eta=mbps>0&&total>got?`还要约 ${Math.ceil((total-got)/1048576/mbps)} 秒`:'';
-      lnSpeed(mbps,eta,p.file||'');
-    }else if(p.phase==='merge'){st.textContent='合进备份库 · MERGING';lnSpeed(0,'合并中');}
+      MG.prog=p;const got=p.got||0,total=p.total||0,sec=Math.max(.5,(Date.now()-LN.t0)/1000),mbps=got/1048576/sec;
+      MG.pct=total?got/total:1;
+      MG.flow=clamp(.2+Math.log10(1+mbps)/2.2);
+      if(MG.state!=='transfer')mgSet('transfer');
+      $('#pkts').setAttribute('class',p.part==='codex'?'pk-codex':'pk-claude');
+      $('#mgPct').textContent=Math.round(MG.pct*100)+'%';
+      if(p.file)$('#mgFile').textContent=p.file.split('/').slice(-2).join('/');
+      mgProg(MG.pct);mgRows();
+      const now=Date.now();if(!MG.chanAt||now-MG.chanAt>250){MG.chanAt=now;renderChan();}
+    }else if(p.phase==='merge'){if(p.parts&&MG.prog)MG.prog.parts=p.parts;MG.pct=1;mgSet('merge');}
   });
   if(ARK.onLan)ARK.onLan(ev=>{
     if(ev.type==='paired'){if(LN.pairWait)LN.pairWait();toast('配对成功',`「${ev.peer.name}」已经和这台配对`,'ok',7000);}
-    else if(ev.type==='serving'&&ev.phase==='backup')toast('有电脑来同步',`「${ev.peer.name}」正在从这台拿备份：先给这台备份一次`,'info',6000);
-    else if(ev.type==='served')toast('发送完成',`「${ev.peer.name}」已经拿到这台的备份`,'ok',6000);
+    else if(ev.type==='serving'){
+      MG.serving=ev.peer;MG.served=ev.peer;
+      if(ev.phase==='backup'){MG.sent=0;mgSet('serve-prep');toast('有电脑来同步',`「${ev.peer.name}」正在从这台拿备份：先给这台备份一次`,'info',6000);}
+      else if(ev.phase==='choose')mgSet('serve-wait');
+      else if(ev.phase==='select')mgSet('serve-select');
+      else if(ev.phase==='send')mgSet('serve-send');
+      mgRoles();
+    }
+    else if(ev.type==='file'){if(MG.serving){MG.sent=ev.n||((MG.sent||0)+1);if(MG.state!=='serve-send')mgSet('serve-send');$('#mgPct').textContent=MG.sent+' 个文件';$('#mgFile').textContent=String(ev.rel||'').split('/').slice(-2).join('/');
+      const now=Date.now();if(!MG.chanAt||now-MG.chanAt>300){MG.chanAt=now;renderChan();}}return;}
+    else if(ev.type==='served'){
+      if(typeof ev.n==='number')MG.sent=ev.n;
+      mgSet(ev.ok?'serve-done':'idle');
+      if(ev.ok)toast('发送完成',`「${ev.peer.name}」已经拿到这台的备份`,'ok',6000);
+      else toast('对方没有同步',`「${ev.peer.name}」取消了这次同步，或者太久没动静自动结束了。这台什么都没改`,'info',6000);
+      if(!ev.ok){MG.serving=null;mgRoles();}
+      setTimeout(()=>{if(MG.state==='serve-done'){MG.serving=null;mgSet('idle');mgRoles();}},6000);
+    }
+    else if(ev.type==='expired'){if(PK&&MODAL)MODAL.close();toast('等太久了','这次同步已经取消（30 分钟没开始）。要同步的话重新点一次','warn',8000);}
     lnLoad();
   });
 }
@@ -814,11 +1130,11 @@ function cxRelay(){
   return {k:'synced',badge:'已同步',cls:'ok',dir:0,text:`<b>这台和备份库一致</b><br>${esc(b.time.slice(5,16))} · ${ago(Date.now()-parseTime(b.time))}`};
 }
 function cxLink(r){
-  const col=r.cls==='warn'?'#ffbf4a':r.cls==='ok'?'#35ffb4':'#3c5368';
+  const col=r.cls==='warn'?PAL.am:r.cls==='ok'?PAL.gr:PAL.faint;
   const flow=r.dir?`<path class="cxflow" d="${r.dir>0?'M46 75 Q120 18 194 75':'M194 75 Q120 18 46 75'}" fill="none" stroke="${col}" stroke-width="2" style="filter:drop-shadow(0 0 6px ${col})"/>
     <circle r="4" fill="#fff" style="filter:drop-shadow(0 0 6px ${col})"><animateMotion dur="1.8s" repeatCount="indefinite" path="${r.dir>0?'M46 75 Q120 18 194 75':'M194 75 Q120 18 46 75'}"/></circle>`:'';
   $('#cxLinkSvg').innerHTML=`
-    <path d="M46 75 Q120 18 194 75" fill="none" stroke="rgba(90,200,255,.14)" stroke-width="1.2"/>
+    <path d="M46 75 Q120 18 194 75" fill="none" stroke="rgba(${PAL.lnr},.14)" stroke-width="1.2"/>
     ${flow}
     <g transform="translate(46 92)" stroke="#3ce8ff" fill="none" stroke-width="1.5"><rect x="-22" y="-16" width="44" height="28" rx="3"/><path d="M-28 16h56"/></g>
     <text x="46" y="136" text-anchor="middle" fill="#7d98ad" style="font:10px var(--mono)">THIS MAC</text>
@@ -853,13 +1169,13 @@ function renderCodex(){
     <span class="mono">${ago(Date.now()-t.ms)}</span><span class="okb">已备份</span></div>`).join('')
     ||`<div class="empty">${b?'备份里没有会话。':'备份以后，这里会列出备份里的全部 Codex 会话。'}</div>`;
 }
-const CXCAT_COLORS={list:'#3ce8ff',chat:'#7d8bff',memory:'#35ffb4',skills:'#ffbf4a',config:'#a46bff',media:'#ff4fb0',other:'#7d98ad'};
+const cxCatColor=k=>({list:PAL.cy,chat:PAL.ix,memory:PAL.gr,skills:PAL.am,config:PAL.vi,media:PAL.pk,other:PAL.dim})[k]||PAL.dim;
 const CXCAT_DEFAULT=[['list','会话列表与项目'],['chat','聊天正文'],['memory','记忆'],['skills','技能与规则'],['config','配置'],['media','图片与附件']];
 function renderCxCats(){
   const b=cxOk()&&ST.codex.backup,cats=b?b.categories:CXCAT_DEFAULT.map(([key,name])=>({key,name,bytes:0,files:0,items:[]}));
   const max=Math.max(1,...cats.map(x=>x.bytes));
   $('#cxCatSum').innerHTML=b?`<b>${cats.length}</b> 类 · ${bytes(b.bytes).s}`:'还没有备份';
-  $('#cxCats').innerHTML=cats.map(x=>{const col=CXCAT_COLORS[x.key]||'#7d98ad';
+  $('#cxCats').innerHTML=cats.map(x=>{const col=cxCatColor(x.key);
     const note=x.key==='list'&&b?`${b.visible} 条会话`:x.key==='skills'||x.key==='memory'?`${x.itemCount||0} 项`:`${x.files} 个文件`;
     return `<div class="cx-cat${x.files?'':' empty'}" data-k="${x.key}" style="color:${col}"><i></i><b>${esc(x.name)}<small>${b?esc(note):''}</small></b><em>${b?bytes(x.bytes).s:'—'}</em>
       <div class="bar"><i style="width:${(x.bytes/max*100).toFixed(1)}%;background:${col}"></i></div></div>`;}).join('');
@@ -1118,9 +1434,9 @@ function renderChart(){
   svg.setAttribute('viewBox',`0 0 ${W.toFixed(0)} ${H.toFixed(0)}`);
   let s=`<defs><linearGradient id="gBar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3ce8ff"/><stop offset="1" stop-color="#3d7dff" stop-opacity=".15"/></linearGradient>
     <linearGradient id="gBarH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#3ce8ff" stop-opacity=".3"/></linearGradient></defs>`;
-  for(const g of [0,.25,.5,.75,1]){const y=H-22-(H-34)*g;const lv=max*g;s+=`<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="rgba(90,200,255,.08)"/><text x="${W}" y="${y-4}" text-anchor="end" fill="#3c5368" style="font:10px var(--mono)">${g===0?'0':+lv.toPrecision(3)}</text>`;}
+  for(const g of [0,.25,.5,.75,1]){const y=H-22-(H-34)*g;const lv=max*g;s+=`<line x1="0" x2="${W}" y1="${y}" y2="${y}" stroke="rgba(${PAL.lnr},.08)"/><text x="${W}" y="${y-4}" text-anchor="end" fill="#3c5368" style="font:10px var(--mono)">${g===0?'0':+lv.toPrecision(3)}</text>`;}
   DAYS.forEach((d,k)=>{const h=(H-34)*Math.min(1,d.v/max)+(d.n&&d.v<max*.01?2:0),x=k*bw+bw*.22,y=H-22-h;const dt=new Date(d.ms);
-    s+=`<g class="bar-g" data-k="${k}"><rect x="${k*bw}" y="0" width="${bw}" height="${H}" fill="transparent"/><rect class="bar-r" x="${x}" width="${bw*.56}" y="${H-22}" height="0" data-h="${h}" rx="1.5" fill="url(#gBar)" style="filter:drop-shadow(0 0 4px rgba(60,232,255,.5))"/></g>`;
+    s+=`<g class="bar-g" data-k="${k}"><rect x="${k*bw}" y="0" width="${bw}" height="${H}" fill="transparent"/><rect class="bar-r" x="${x}" width="${bw*.56}" y="${H-22}" height="0" data-h="${h}" rx="1.5" fill="url(#gBar)" style="filter:drop-shadow(0 0 4px rgba(${PAL.cyr},.5))"/></g>`;
     if(k%5===0||k===n-1)s+=`<text x="${k*bw+bw/2}" y="${H-4}" text-anchor="middle" fill="#7d98ad" style="font:10px var(--mono)">${k===n-1?'今天':pad(dt.getMonth()+1)+'/'+pad(dt.getDate())}</text>`;});
   svg.innerHTML=s;
   const bars=$$('#chartSvg .bar-r'),t0=performance.now(),base=H-22;
@@ -1141,10 +1457,10 @@ function renderTl(){
   $('#tlB').innerHTML=H_.slice(0,60).map((e,k)=>{
     const first=e===F1||e===F2;
     if(e.app==='codex'){
-      if(e.kind==='backup')return `<div class="tl-i" style="--c:${first?'#ffbf4a':'#a46bff'};animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${first?'Codex 首次备份':'Codex 备份'}</em><b style="font-weight:500">${esc(e.machine)} · ${e.sessions} 条会话</b><time>${esc(e.time.slice(5,16))}</time></div><p>更新 ${e.files} 个文件 · ${esc(e.size)}</p></div>`;
+      if(e.kind==='backup')return `<div class="tl-i" style="--c:${first?PAL.am:PAL.vi};animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${first?'Codex 首次备份':'Codex 备份'}</em><b style="font-weight:500">${esc(e.machine)} · ${e.sessions} 条会话</b><time>${esc(e.time.slice(5,16))}</time></div><p>更新 ${e.files} 个文件 · ${esc(e.size)}</p></div>`;
       return `<div class="tl-i${e.undone?' undone':''}" style="--c:#a46bff;animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${e.undone?'已撤销':'Codex 同步'}</em><b style="font-weight:500">同步到 ${esc(e.machine)}</b><time>${esc(e.time.slice(5,16))}</time></div><p>换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边</p></div>`;
     }
-    if(e.kind==='backup')return `<div class="tl-i" style="--c:${first?'#ffbf4a':'#3ce8ff'};animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${first?'首次备份':'备份'}</em><b style="font-weight:500">共 ${e.sessions} 条会话</b><time>${esc(e.time.slice(5,16))}</time></div><p>新增/更新 ${e.files} 个文件 · ${esc(e.size)}</p></div>`;
+    if(e.kind==='backup')return `<div class="tl-i" style="--c:${first?PAL.am:PAL.cy};animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${first?'首次备份':'备份'}</em><b style="font-weight:500">共 ${e.sessions} 条会话</b><time>${esc(e.time.slice(5,16))}</time></div><p>新增/更新 ${e.files} 个文件 · ${esc(e.size)}</p></div>`;
     return `<div class="tl-i${e.undone?' undone':''}" style="--c:#35ffb4;animation-delay:${Math.min(k,16)*50}ms"><div class="h"><em>${e.undone?'已撤销':'恢复'}</em><b style="font-weight:500">${esc(accLabel(e.target))}</b><time>${esc(e.time.slice(5,16))}</time></div><p>新建 ${e.added} 个文件 · 替换 ${e.replaced} 个${e.replaced?' · 原文件已存档':''}</p></div>`;
   }).join('')||'<div class="empty" style="grid-column:1/-1">还没有备份记录。</div>';
 }
@@ -1605,7 +1921,7 @@ $('#boot').onclick=()=>{$('#boot').classList.add('gone');};
   fit();requestAnimationFrame(loop);
   // 先读一次设置（音效、粒子、开场动画）
   try{ST=await call('state');buildAccounts();SYNCED=!!(ST.sync&&ST.sync.nothingToDo);
-    setSfx(ST.prefs.sfx!==false,false);setBg(ST.prefs.particles!==false,false);BOOT_ANIM=ST.prefs.bootAnim!==false;$('#bootSw').classList.toggle('on',BOOT_ANIM);renderChrome();}
+    setSfx(ST.prefs.sfx!==false,false);setBg(ST.prefs.particles!==false,false);BOOT_ANIM=ST.prefs.bootAnim!==false;$('#bootSw').classList.toggle('on',BOOT_ANIM);THEME_PREF=['dark','light','system'].includes(ST.prefs.theme)?ST.prefs.theme:'dark';themeSeg();renderChrome();}
   catch(e){}
   boot();
 })();

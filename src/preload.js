@@ -9,6 +9,8 @@ ipcRenderer.on('ark:lan', (_e, ev) => lanListeners.forEach(f => f(ev)));
 const advisorListeners = new Set();
 ipcRenderer.on('ark:advisor', (_e, ev) => advisorListeners.forEach(f => f(ev)));
 ipcRenderer.on('ark:fullscreen', (_e, on) => document.documentElement.classList.toggle('fs', on));
+const themeListeners = new Set();
+ipcRenderer.on('ark:theme', (_e, t, pref) => themeListeners.forEach(f => f(t === 'light' ? 'light' : 'dark', ['dark', 'light', 'system'].includes(pref) ? pref : null)));
 
 contextBridge.exposeInMainWorld('ark', {
   platform: process.platform,
@@ -40,7 +42,10 @@ contextBridge.exposeInMainWorld('ark', {
   lanDiscover: () => ipcRenderer.invoke('ark:lanDiscover'),
   lanPair: (host, port, code) => ipcRenderer.invoke('ark:lanPair', host, port, code),
   lanUnpair: id => ipcRenderer.invoke('ark:lanUnpair', id),
-  lanPull: id => ipcRenderer.invoke('ark:lanPull', id),
+  // 局域网同步：先连上对方拿到目录（lanPrepare），挑好以后传（lanPull），或者放弃（lanCancel）
+  lanPrepare: id => ipcRenderer.invoke('ark:lanPrepare', id),
+  lanPull: sel => ipcRenderer.invoke('ark:lanPull', sel),
+  lanCancel: () => ipcRenderer.invoke('ark:lanCancel'),
   onLan: f => { lanListeners.add(f); return () => lanListeners.delete(f); },
   // 数字资产顾问（只读备份库；API Key 只进不出，界面拿不到 Key 本身）
   advisorState: () => ipcRenderer.invoke('ark:advisorState'),
@@ -53,6 +58,7 @@ contextBridge.exposeInMainWorld('ark', {
   advisorProjects: () => ipcRenderer.invoke('ark:advisorProjects'),
   onAdvisor: f => { advisorListeners.add(f); return () => advisorListeners.delete(f); },
   onProgress: f => { listeners.add(f); return () => listeners.delete(f); },
+  onTheme: f => { themeListeners.add(f); return () => themeListeners.delete(f); },
 });
 
 window.addEventListener('DOMContentLoaded', () => {
