@@ -1055,6 +1055,7 @@ async function planRestore(o) {
   const inUse = filesInUse(dbPaths(home, mine), o.platform);
   const famMine = new Map(mine.map(r => [family(r), r]));
   const num = r => Number((/_(\d+)\.sqlite$/.exec(r) || [])[1] || 0);
+  const olderLocal = [];
   for (const [rel, info] of Object.entries(man.dbs)) {
     const other = famMine.get(family(rel));
     if (other && other !== rel && num(rel) > num(other)) {
@@ -1062,9 +1063,10 @@ async function planRestore(o) {
     }
     if (other && other === rel && info.version != null) {
       const v = await readable(path.join(home, other), scratch, inUse, async p => dbInfo(p).version);
-      if (v != null && info.version > v) {
-        throw new CodexError(`这台电脑上的 Codex 比备份那台旧（${rel} 版本 ${v} < ${info.version}）。请先把这台电脑的 ChatGPT 更新到最新版，打开一次再关掉，然后再同步。`, 'CODEX_OLDER');
-      }
+      // 同一个库、这台的格式旧几个小版本：照样能同步。同步是在这台自己那份库的拷贝上把备份里的会话合进来，
+      // 表结构和版本号都保持这台原来的（迁移记录不跟着合），只合两边都有的列；新版本才有的列这次不带过来。
+      // 以前这里直接拒绝，结果这台的 ChatGPT 一直没升到那个版本时，就怎么也同步不了。
+      if (v != null && info.version > v) olderLocal.push({ rel, mine: v, theirs: info.version });
     }
   }
   const state = Object.keys(man.dbs).find(r => family(r) === 'state.sqlite');
@@ -1077,7 +1079,7 @@ async function planRestore(o) {
     machines: Object.values(man.machines || {}).map(m => m.name),
     comparable: !!(mineTh && theirs), mineCount: 0, theirsCount: 0, mineLatest: null, theirsLatest: null,
     toAdd: [], toUpdate: [], skippedDeleted: [], vanished: [], vanishedAt: firstTime(pendingOf(man, me.id)), vanishedUpTo: lastTime(pendingOf(man, me.id)),
-    archivedAdd: 0, mineOnly: 0, newer: [],
+    archivedAdd: 0, mineOnly: 0, newer: [], olderLocal,
     bytes: treeSize(saved), items: (man.items || []).length, aside: asideRoot(o), running: codexProcesses(o),
   };
   if (plan.comparable) {

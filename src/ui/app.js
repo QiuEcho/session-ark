@@ -601,7 +601,7 @@ $('#btnSyncAll').onclick=async()=>{
        <ul>
          <li><b>Claude</b>：${cs?`写进当前登录的「${esc(CURACC.name)}」${cs.skippedDeleted?`（你删过、之后没再聊过的 ${cs.skippedDeleted} 条不恢复，备份里还在）`:''}`:cl?'已经是最新的，不用写':'这次跳过'}</li>
          <li><b>Codex</b>：${xs?`合进这台的 Codex，同步后共 ${cx.afterCount} 条${xh?`；另有 ${xh} 条归档了的会话这台没有，也一起放回来（在 Codex 的「已归档」里）`:''}`:cx?'已经是最新的，不用写':'这次跳过'}</li>
-       </ul>${skipHtml}
+       </ul>${skipHtml}${xs?cxOlderNote(cx):''}
        <p class="tip">写入时 ${apps} 要是关着的。还开着的话，点「开始同步」后会请你先把它关掉（只是关掉程序，不是退出登录）。</p>`,
       [{label:'取消',value:'no'},{label:'开始同步',primary:true,value:'yes'}]);
     if(v!=='yes')return;
@@ -1584,6 +1584,11 @@ async function waitCodexQuit(what){
 }
 /** 这台 Codex 一下少了很多条（重装系统后先开了 ChatGPT、时间机器恢复了旧数据……）：问用户是数据没了，还是自己删的。
  *  返回 'lost'（数据没了：不算删除，同步时加回来）/ 'mine'（自己删的：照删除算）/ null（以后再说：这次先不加回来，下次同步再问）。 */
+/** 这台的 Codex 数据库格式比备份那台旧几个小版本：照样同步，提醒一句。 */
+function cxOlderNote(plan){
+  const o=(plan&&plan.olderLocal)||[];if(!o.length)return '';
+  return `<p class="note">这台的 ChatGPT（Codex）比备份那台旧一点（${o.map(x=>`${esc(x.rel)} 版本 ${x.mine}，那台是 ${x.theirs}`).join('；')}）。照样能同步，会话都会合进来；只是新版本才有的少数附加信息这次先不带过来，备份库里还留着。以后把这台的 ChatGPT 更新到最新版就好。</p>`;
+}
 async function cxVanishAsk(list,at,upTo){
   if(!list||!list.length)return null;
   const rows=`<ul class="newer">${list.slice(0,12).map(t=>`<li>${esc(t.title||'未命名')}${t.archived?'（已归档）':''} · ${fmtStamp(t.ms)}</li>`).join('')}${list.length>12?`<li>…还有 ${list.length-12} 条</li>`:''}</ul>`;
@@ -1646,6 +1651,7 @@ async function cxRestore(){
      ${arch?`<div class="note">另有 ${arch} 条归档了的会话这台没有，也一起放回来（在 Codex 的「已归档」里，不算在上面的数里）。</div>`:''}
      ${(plan.skippedDeleted||[]).length?`<div class="note">你删过、之后没在别处再聊过的 ${plan.skippedDeleted.length} 条不同步过来（备份库里还在，可以在备份档案里看）：${li(plan.skippedDeleted)}</div>`:''}
      ${held?`<div class="note">${heldNote}</div>`:''}
+     ${cxOlderNote(plan)}
      <p>被换掉的本机文件存到一边，可以在安全中心撤销。登录信息、设置（config.toml）、插件和日志不动。</p>
      <p class="tip">写入时 ChatGPT App 要是关着的。还开着的话，点「同步」后会请你先把它关掉（只是关掉程序，不是退出登录）。</p>`,
     [{label:'取消',value:'no'},{label:'同步',primary:true,value:'yes'}]);

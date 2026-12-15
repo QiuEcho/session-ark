@@ -292,14 +292,37 @@ test('7 Codex 正占着数据库时不还原', async () => {
   } finally { s.cleanup(); }
 });
 
-test('8 版本保护：这台的 Codex 更旧就不同步；这台更新（数据库换了编号）可以合', async () => {
+test('8 版本：这台的 Codex 旧几个小版本也能同步（保持这台的格式）；这台更新（数据库换了编号）可以合', async () => {
   const s = sandbox();
   try {
     const a = new FakeCodex(path.join(s.root, '笔记本', '.codex'), { version: 63 });
     a.chat('t1', '新版本的会话', '新版本的');
+    // 新版本多了一列；聊天记录库也有自己的迁移版本（真机上遇到过：这台 8、备份那台 10）
+    let db = new DatabaseSync(a.state); db.exec("alter table threads add column client_id text; update threads set client_id = 'c1'"); db.close();
+    const hist = (home, n, extra) => { const h = new DatabaseSync(path.join(home, 'thread_history_1.sqlite'));
+      h.exec('create table _sqlx_migrations(version integer primary key, description text)');
+      for (let v = 1; v <= n; v++) h.prepare('insert into _sqlx_migrations values(?, ?)').run(v, 'm');
+      if (extra) h.exec('alter table thread_items add column client_id text');
+      h.close(); };
+    hist(a.home, 10, true);
     await C.backup(opts(s, '笔记本', a.home));
     const old = new FakeCodex(path.join(s.root, '旧版 mini', '.codex'), { version: 62 });
-    await refused(s, old.home, () => C.applyRestore(opts(s, 'mini', old.home)), 'CODEX_OLDER');
+    old.chat('o1', 'mini 自己的', 'mini 自己的');
+    hist(old.home, 8, false);
+    const plan = await C.planRestore(opts(s, 'mini', old.home));
+    assert.deepEqual(plan.olderLocal.map(x => [x.rel, x.mine, x.theirs]).sort(), [['state_5.sqlite', 62, 63], ['thread_history_1.sqlite', 8, 10]]);
+    assert.deepEqual(plan.toAdd.map(t => t.title), ['新版本的']);
+    await C.applyRestore(opts(s, 'mini', old.home));
+    assert.deepEqual(old.titles(), ['mini 自己的', '新版本的']);
+    assert.deepEqual(old.items('t1'), ['新版本的会话']);
+    db = new DatabaseSync(old.state, { readOnly: true });
+    try {
+      assert.equal(db.prepare('select max(version) as v from _sqlx_migrations').get().v, 62, '版本号保持这台原来的');
+      assert.ok(!db.prepare('pragma table_info(threads)').all().some(c => c.name === 'client_id'), '新版本才有的列不加');
+    } finally { db.close(); }
+    db = new DatabaseSync(path.join(old.home, 'thread_history_1.sqlite'), { readOnly: true });
+    try { assert.equal(db.prepare('select max(version) as v from _sqlx_migrations').get().v, 8); } finally { db.close(); }
+    assert.deepEqual((await C.planRestore(opts(s, 'mini', old.home))).toAdd, [], '合完以后没有要同步的了');
     const renamed = new FakeCodex(path.join(s.root, '新版 mini', '.codex'), { state: 'state_6.sqlite', version: 70 });
     renamed.chat('n1', '新版 mini 的', '新版 mini 的');
     await C.applyRestore(opts(s, 'mini2', renamed.home));
