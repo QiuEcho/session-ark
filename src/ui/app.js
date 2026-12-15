@@ -42,14 +42,25 @@ async function call(name,...a){
 /* ============================================================
    状态：账号编号（α β γ…）和颜色
    ============================================================ */
-const GREEK=['α','β','γ','δ','ε','ζ','η','θ','ι','κ'];
-const TAGS=['ALPHA','BETA','GAMMA','DELTA','EPSILON','ZETA','ETA','THETA','IOTA','KAPPA'];
+// 账号的颜色：紫色、绿色留给 Codex、网页导出（星图上），排在最后
+const ACC_COL=[0,4,5,7,8,9,6,2,3,1];
 let ST=null;          // ark.state() 的结果
 let ACC=[];           // 统一后的账号列表
 let ACCMAP=new Map(); // "App/账号/组织" → 账号
 let CURACC=null;      // 当前账号
 let SYNCED=false;
 
+/** 账号编号：第一次见到时排好（不在用的按最后活动从早到晚，当前登录的排最后），存在本机，以后不变。
+ *  不能每次重算：同步会把别的账号的会话写进当前账号，按会话的时间算，编号就会跟着变。 */
+function accNumbers(list){
+  const KEY='ark.accNo',kk=a=>a.app+'/'+a.scope;let saved={};
+  try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')||{};}catch{saved={};}
+  const used=Object.values(saved).map(Number).filter(n=>n>0);let next=used.length?Math.max(...used)+1:1;
+  const fresh=list.filter(a=>!(Number(saved[kk(a)])>0)).sort((a,b)=>(a.current-b.current)||(a.lastMs-b.lastMs)||(kk(a)<kk(b)?-1:1));
+  for(const a of fresh)saved[kk(a)]=next++;
+  if(fresh.length)try{localStorage.setItem(KEY,JSON.stringify(saved));}catch{}
+  const out={};for(const a of list)out[kk(a)]=Number(saved[kk(a)]);return out;
+}
 function buildAccounts(){
   const m=new Map();
   const key=(app,scope)=>app+'/'+scope;
@@ -59,10 +70,11 @@ function buildAccounts(){
   for(const r of ST.status.sessions)for(const k of r.accounts){const x=m.get(k);if(x&&r.lastActivityMs>x.lastMs&&!x.live)x.lastMs=r.lastActivityMs;}
   // 只在本机出现、0 条会话、也不是当前账号的空文件夹不显示
   const list=[...m.values()].filter(a=>a.current||a.backupN||(a.live&&a.live.sessions));
-  list.sort((a,b)=>(a.current-b.current)||(a.lastMs-b.lastMs));
-  list.forEach((a,i)=>{const j=i%GREEK.length;a.k=GREEK[j];a.tag=TAGS[j];a.color=PAL.acc[j];a.key=key(a.app,a.scope);
+  const no=accNumbers(list),kk=a=>key(a.app,a.scope);
+  list.sort((a,b)=>no[kk(a)]-no[kk(b)]);
+  list.forEach(a=>{const n=no[kk(a)];a.k=String(n);a.tag='ACCOUNT '+String(n).padStart(2,'0');a.color=PAL.acc[ACC_COL[(n-1)%ACC_COL.length]];a.key=key(a.app,a.scope);
     a.short=a.scope.split('/')[0].slice(0,8);a.mode=a.app==='Claude'?'':a.app==='Claude-3p'?'第三方模式':a.app;
-    a.name=a.current?'当前账号':'账号 '+a.k;a.n=a.live?a.live.sessions:a.backupN;});
+    a.name='账号 '+n;a.label=a.name+(a.current?'（当前登录）':'');a.n=a.live?a.live.sessions:a.backupN;});
   ACC=list;ACCMAP=new Map(list.map(a=>[a.key,a]));CURACC=list.find(a=>a.current)||null;
 }
 const accOf=k=>ACCMAP.get(k);
@@ -147,31 +159,60 @@ function toast(title,msg,type='info',ms=4200){
   type==='ok'?SFX.ok():type==='warn'?SFX.warn():SFX.blip();
   setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),420)},ms);
 }
-/** 对话框：buttons=[{label,primary,value}]；返回被点的 value（Esc = null）。 */
+/** 对话框：buttons=[{label,primary,value}]；返回被点的 value（Esc = null）。
+ *  同一时间只有一个：还开着一个时又要开新的，先把旧的当成「取消」（null）结束，旧的那边的流程才不会一直等着、卡住。
+ *  调用后马上读 MODAL 就是这个对话框自己的句柄；要自己关的（等 App 关掉、配对倒计时）用句柄关，不要关「当前」的。 */
 let MODAL=null;
 function modal(title,sub,html,buttons,opt={}){
+  if(MODAL)MODAL.close();
   return new Promise(res=>{
-    $('#modal .mdl').className='panel mdl'+(opt.cls?' '+opt.cls:'');
-    $('#mT').textContent=title;$('#mS').textContent=sub||'';$('#mB').innerHTML=html;
-    $('#mA').innerHTML=buttons.map((b,i)=>`<button class="btn${b.primary?' primary':''}" data-i="${i}">${esc(b.label)}</button>`).join('');
-    $('#modal').classList.add('on');SFX.blip();
-    const done=v=>{$('#modal').classList.remove('on');MODAL=null;res(v);};
-    MODAL={close:()=>done(null),set:(h)=>{$('#mB').innerHTML=h;},buttons:b=>{$('#mA').innerHTML=b.map((x,i)=>`<button class="btn${x.primary?' primary':''}" data-i="${i}">${esc(x.label)}</button>`).join('');bind(b);}};
+    const me={};let fin=false;
+    const done=v=>{if(fin)return;fin=true;if(MODAL===me){$('#modal').classList.remove('on');MODAL=null;}res(v);};
+    const btns=b=>b.map((x,i)=>`<button class="btn${x.primary?' primary':''}" data-i="${i}">${esc(x.label)}</button>`).join('');
     const bind=bs=>$$('#mA button').forEach(el=>el.onclick=()=>done(bs[+el.dataset.i].value));
+    me.close=()=>done(null);
+    me.set=h=>{if(MODAL===me)$('#mB').innerHTML=h;};
+    me.buttons=b=>{if(MODAL!==me)return;$('#mA').innerHTML=btns(b);bind(b);};
+    $('#modal .mdl').className='panel mdl'+(opt.cls?' '+opt.cls:'');
+    $('#modal').onclick=opt.dismiss?(e=>{if(e.target===$('#modal'))me.close();}):null;
+    $('#mT').textContent=title;$('#mS').textContent=sub||'';$('#mB').innerHTML=html;
+    $('#mA').innerHTML=btns(buttons);
+    $('#modal').classList.add('on');SFX.blip();
+    MODAL=me;
     bind(buttons);
   });
+}
+/** 设置 → 关于：复制微信号；「赞助开发者」弹出赞赏码，点「关闭」、按 Esc 或点外面空白处都会关。 */
+let ABOUT_BOUND=false;
+function bindAbout(){
+  if(ABOUT_BOUND)return;ABOUT_BOUND=true;
+  $('#wxCopy').onclick=()=>{const t=$('#wxId').textContent.trim();
+    navigator.clipboard.writeText(t).then(()=>toast('已复制',`微信号 ${t} 已经复制，到微信里搜索添加就行。`,'ok',3000),()=>toast('没复制成功',`微信号是 ${t}，可以手动输入。`,'warn',5000));};
+  $('#donateBtn').onclick=()=>modal('赞助开发者','SUPPORT',
+    `<div class="donate-b"><img src="donate.jpg" alt="赞赏码"><p>微信扫一扫，自愿赞助，金额随意。感谢支持！</p></div>`,
+    [{label:'关闭',primary:true,value:null}],{cls:'donate',dismiss:true});
+}
+/** 同一时间只做一件大事（全部备份、全部同步、同步到这台、局域网收发）：前一件还没做完又点了别的，只提示、不开始，
+ *  免得两件事的对话框互相顶掉、按钮和状态卡住。 */
+let UIOP=null;
+async function op(name,fn){
+  if(UIOP){toast('请稍等',`「${UIOP}」还没做完，做完再点。`,'info',4000);return;}
+  UIOP=name;
+  try{return await fn();}finally{UIOP=null;}
 }
 /** 等 Claude 完全退出。返回 true = 已退出，false = 用户取消。 */
 async function waitClaudeQuit(what){
   if(!(await call('claudeRunning')))return true;
-  const quitKey=IS_MAC?'⌘Q':'在右下角托盘图标上右键「退出」';
+  const quitKey=IS_MAC?'按 ⌘Q，或点屏幕最上面菜单栏的「Claude → 退出 Claude」':'在屏幕右下角托盘的 Claude 图标上点右键，选「退出」';
   let cancelled=false;
-  const p=modal('请先退出 Claude','WAITING',
-    `<p>${esc(what)}之前，需要先<b>完全退出 Claude 桌面 App</b>（${quitKey}）。</p>
-     <p>Claude 运行时会在退出那一刻用它内存里的列表覆盖文件，现在写入会白做。</p>
-     <div class="wait"><i class="spin"></i>正在等待 Claude 退出，退出后自动继续…</div>`,
+  const p=modal('请先关掉 Claude App','WAITING',
+    `<p>${esc(what)}之前，要先把 <b>Claude 桌面 App 整个关掉</b>：${quitKey}。</p>
+     <p>这只是关掉程序，<b>不是退出登录</b>，下次打开还是你的账号。只点窗口的关闭按钮不够，App 还会在后台开着。</p>
+     <p>Claude 开着的时候，关掉那一刻会用它内存里的列表覆盖文件，现在写进去会被盖掉。所以它关掉之前，这里什么都不写。</p>
+     <div class="wait"><i class="spin"></i>正在等 Claude 关掉，关掉后自动继续。点「取消」就什么都不写。</div>`,
     [{label:'取消',value:'cancel'}]).then(v=>{cancelled=true;return v;});
-  while(!cancelled){await sleep(1200);if(cancelled)break;if(!(await call('claudeRunning'))){MODAL&&MODAL.close();await sleep(400);return true;}}
+  const me=MODAL;
+  while(!cancelled){await sleep(1200);if(cancelled)break;if(!(await call('claudeRunning'))){if(cancelled)break;me.close();await sleep(400);return true;}}
   await p;return false;
 }
 
@@ -255,8 +296,8 @@ function renderChrome(){
   $('#pillVault').innerHTML=s.sessions.length||s.history.length||cxb?`<i class="dot pulse"></i>备份库 <b>已连接</b> · ${sz.s}`:`<i class="dot amber"></i>备份库 <b>尚未备份</b>`;
   if(CURACC){
     const st=ST.sync?(SYNCED?'已同步':'待同步'):'';
-    $('#pillAcc').innerHTML=`<i class="dot${SYNCED||!ST.sync?'':' amber'}"></i>当前账号 <b>${CURACC.k} · ${CURACC.tag}</b>${st?' · '+st:''}`;
-  }else $('#pillAcc').innerHTML=`<i class="dot amber"></i>当前账号 <b>未检测到</b>`;
+    $('#pillAcc').innerHTML=`<i class="dot${SYNCED||!ST.sync?'':' amber'}"></i>Claude 当前登录 <b>${CURACC.name}</b>${st?' · '+st:''}`;
+  }else $('#pillAcc').innerHTML=`<i class="dot amber"></i>Claude 当前登录 <b>未检测到</b>`;
   const b=$('#syncBadge');
   if(ST.sync){b.style.display='';b.textContent=SYNCED?'已同步':'待同步';b.classList.toggle('ok',SYNCED);}else b.style.display='none';
   const cr=cxRelay(),cb=$('#cxBadge');
@@ -288,6 +329,7 @@ function renderChrome(){
   $('#howV').textContent=ST.live.current?`${ST.live.current.app} · ${ST.live.current.scope.split('/')[0].slice(0,8)}`:'未检测到';
   $('#howS').textContent=ST.live.current?'判断依据：'+ST.live.current.how:'这台电脑上还没有登录过 Claude，或者还没在「Code」栏开过会话';
   $('#verV').textContent='v'+ST.version;
+  bindAbout();
 }
 
 /* ============================================================
@@ -295,15 +337,49 @@ function renderChrome(){
    ============================================================ */
 const MAP={cv:$('#cv-map'),ctx:$('#cv-map').getContext('2d')};
 MAP.layout=function(){};
+const OV={busy:false,webAt:0};
+/** 星图上 Codex、网页导出这两个点（Claude 的每个账号各是一个点）。 */
+function mapApps(){
+  const out=[];
+  if(ST&&ST.codex&&!ST.codex.error){
+    const c=ST.codex,b=c.backup,y=c.sync||{toHere:0,toVault:0},nm=(y.machines||[]).length||(b?1:0);
+    const n=b?b.visible:(c.live.exists?c.live.visible:0);
+    let line,pending=false;
+    if(!b&&!c.live.exists)line='这台没有 Codex 的会话';
+    else if(!b){line='还没备份';pending=true;}
+    else if(b.incomplete){line='上次备份没做完 · 再备份一次';pending=true;}
+    else if(y.vanished){line=`这台一下少了 ${y.vanished} 条 · 等你确认`;pending=true;}
+    else if(y.toHere){line=`可同步到这台 +${y.toHere} 条`;pending=true;}
+    else if(y.toVault){line=`这台有 ${y.toVault} 条新内容待备份`;pending=true;}
+    else line=`已同步 · ${ago(Date.now()-parseTime(b.time))}备份`;
+    out.push({kind:'codex',k:'>_',name:'Codex',color:PAL.vi,n,inVault:!!b,pending,sub:`CODEX · ${n} 条会话${nm?` · ${nm} 台电脑`:''}`,line});
+  }
+  const L=WE.list||[],gpt=L.filter(r=>r.site==='chatgpt').length;
+  out.push({kind:'web',k:'',name:'网页导出',color:PAL.gr,n:L.length,inVault:L.length>0,pending:false,
+    sub:`SHARE LINK · ${L.length} 条`,line:L.length?`ChatGPT ${gpt} · Claude ${L.length-gpt} · 只存档，不还原`:'还没导出过分享链接'});
+  return out;
+}
+/** 点的位置：别的 Claude 账号在上面一排；下面一排是 Codex、当前登录的 Claude 账号、网页导出。 */
 function mapNodes(w,h){
   const others=ACC.filter(a=>!a.current).slice(-6),n=others.length,N=[];
-  others.forEach((a,i)=>{const f=n===1?.18:i/(n-1);const x=w*(.15+.7*f),y=h*(.25+Math.abs(f-.5)*.1)-(n>2?Math.sin(f*Math.PI)*h*.05:0);N.push({a,x,y});});
-  if(CURACC)N.push({a:CURACC,x:w*.5,y:h*.83});
+  others.forEach((a,i)=>{const f=n===1?.5:i/(n-1);const x=w*(.17+.66*f),y=h*(.2+Math.abs(f-.5)*.1)-(n>2?Math.sin(f*Math.PI)*h*.04:0);N.push({a,x,y});});
+  const by=h*.74,apps=mapApps(),cx=apps.find(a=>a.kind==='codex'),we=apps.find(a=>a.kind==='web');
+  if(CURACC)N.push({a:CURACC,x:w*.5,y:by,below:true});
+  if(cx)N.push({a:cx,x:w*.16,y:by,below:true});
+  if(we)N.push({a:we,x:w*.84,y:by,below:true});
   return N;
+}
+/** 网页导出那个点中间画个小地球。 */
+function globe(c,x,y,col){
+  c.save();c.strokeStyle=col;c.lineWidth=1.4;
+  c.beginPath();c.arc(x,y,8.5,0,7);c.stroke();
+  c.beginPath();c.ellipse(x,y,3.8,8.5,0,0,7);c.stroke();
+  c.beginPath();c.moveTo(x-8.5,y);c.lineTo(x+8.5,y);c.stroke();
+  c.restore();
 }
 function drawMap(t){
   if(!fitCanvas(MAP))return;const c=MAP.ctx,w=MAP.w,h=MAP.h;c.clearRect(0,0,w,h);
-  const cx=w*.5,cy=h*.5;
+  const cx=w*.5,cy=h*.47;
   c.lineWidth=1;
   for(const r of [70,130,190,250,310]){c.strokeStyle=`rgba(${PAL.lnr},.07)`;c.beginPath();c.arc(cx,cy,r,0,7);c.stroke();}
   for(let i=0;i<12;i++){const a=i/12*Math.PI*2;c.strokeStyle=`rgba(${PAL.lnr},.045)`;c.beginPath();c.moveTo(cx+Math.cos(a)*60,cy+Math.sin(a)*60);c.lineTo(cx+Math.cos(a)*330,cy+Math.sin(a)*330);c.stroke();}
@@ -314,7 +390,7 @@ function drawMap(t){
   if(!ST)return;
   const N=mapNodes(w,h);
   N.forEach((nd,i)=>{
-    const a=nd.a,cur=a.current,pending=cur&&ST.sync&&!SYNCED,inVault=a.backupN>0;
+    const a=nd.a,app=a.kind,cur=!app&&a.current,pending=app?a.pending:cur&&ST.sync&&!SYNCED,inVault=app?a.inVault:a.backupN>0;
     c.strokeStyle=hexA(pending?PAL.am:a.color,inVault||cur?.28:.12);c.lineWidth=1.2;if(pending||!inVault)c.setLineDash([5,7]);
     c.beginPath();c.moveTo(nd.x,nd.y);c.lineTo(cx,cy);c.stroke();c.setLineDash([]);
     if(!pending&&(inVault||cur)){const spr=sprite(a.color);for(let k=0;k<5;k++){let f=((t*.35+k/5+i*.13)%1);if(cur)f=1-f;
@@ -328,91 +404,235 @@ function drawMap(t){
   c.rotate(t*.5);c.strokeStyle=`rgba(${PAL.cyr},.55)`;c.setLineDash([3,6]);c.beginPath();c.arc(0,0,48,0,7);c.stroke();
   c.rotate(-t*1.1);c.strokeStyle=`rgba(${PAL.vir},.7)`;c.lineWidth=2;c.setLineDash([60,30,8,30]);c.beginPath();c.arc(0,0,58,0,7);c.stroke();c.setLineDash([]);
   c.restore();
+  const total=ST.status.sessions.length+(ST.codex&&ST.codex.backup?ST.codex.backup.visible||0:0)+(WE.list||[]).length;
   c.fillStyle=PAL.txt;c.font='600 15px '+FONT;c.textAlign='center';c.fillText('备份库',cx,cy-2);
-  c.fillStyle=PAL.cy;c.font='500 10px '+MONO;c.fillText('VAULT · '+ST.status.sessions.length,cx,cy+14);
+  c.fillStyle=PAL.cy;c.font='500 10px '+FONT;c.fillText(`${total} 条会话`,cx,cy+15);
   N.forEach((nd,i)=>{
-    const a=nd.a,col=a.color,x=nd.x,y=nd.y,spr=sprite(col);
+    const a=nd.a,app=a.kind,col=a.color,x=nd.x,y=nd.y,spr=sprite(col);
     c.save();c.translate(x,y);
     const gg=c.createRadialGradient(0,0,0,0,0,46);gg.addColorStop(0,hexA(col,.42));gg.addColorStop(1,hexA(col,0));c.fillStyle=gg;c.beginPath();c.arc(0,0,46,0,7);c.fill();
-    c.strokeStyle=col;c.lineWidth=1.6;c.beginPath();c.arc(0,0,22,0,7);c.stroke();
+    c.strokeStyle=col;c.lineWidth=1.6;
+    if(app){c.beginPath();for(let k=0;k<=6;k++){const an=k/6*Math.PI*2+Math.PI/6;k?c.lineTo(Math.cos(an)*23,Math.sin(an)*23):c.moveTo(Math.cos(an)*23,Math.sin(an)*23);}c.stroke();} // App 是六边形，账号是圆
+    else{c.beginPath();c.arc(0,0,22,0,7);c.stroke();}
     c.rotate(t*(i%2?-.7:.7));c.strokeStyle=hexA(col,.6);c.lineWidth=1;
     for(let k=0;k<24;k++){const an=k/24*Math.PI*2,r1=29,r2=k%6?32:36;c.beginPath();c.moveTo(Math.cos(an)*r1,Math.sin(an)*r1);c.lineTo(Math.cos(an)*r2,Math.sin(an)*r2);c.stroke();}
     c.restore();
-    const dots=Math.min(30,Math.max(1,Math.ceil(a.n/4)));
+    const dots=Math.min(30,Math.max(1,Math.ceil((a.n||0)/4)));
     c.globalCompositeOperation=PAL.add;
     for(let k=0;k<dots;k++){const an=k/dots*Math.PI*2+t*(.35+i*.08),r=44+(k%3)*5;c.drawImage(spr,x+Math.cos(an)*r-5,y+Math.sin(an)*r*.85-5,10,10);}
     c.globalCompositeOperation='source-over';
-    c.fillStyle=col;c.font='600 18px '+MONO;c.textAlign='center';c.fillText(a.k,x,y+6);
-    const right=x>cx+10,lx=right?x-72:x+72,ly=a.current?y-8:y-14;
-    c.textAlign=right?'right':'left';c.fillStyle=PAL.txt;c.font='600 14px '+FONT;c.fillText((a.current?a.name+'  '+a.k:a.name)+(a.mode?' · '+a.mode:''),lx,ly);
-    c.fillStyle=hexA(col,.9);c.font='500 10px '+MONO;c.fillText(a.tag+' · '+a.short+' · '+a.n+' SESSIONS',lx,ly+18);
-    c.fillStyle=PAL.dim;c.font='11px '+FONT;
-    let line;
-    if(a.current)line=!ST.sync?'当前登录':SYNCED?`已同步 · 本账号 ${a.n} 条会话`:`等待同步 · 可新增 ${ST.sync.newRecords} 条`;
-    else line=a.backupN?`已备份 ${a.backupN} 条 · 最后活动 ${ago(Date.now()-a.lastMs)}`:'尚未备份';
-    c.fillText(line,lx,ly+35);
+    if(app==='web')globe(c,x,y,col);
+    else{c.fillStyle=col;c.font=(app?'600 14px ':'600 18px ')+MONO;c.textAlign='center';c.fillText(a.k,x,y+6);}
+    const title=app?a.name:`Claude ${a.name}${a.current?'（当前登录）':''}${a.mode?' · '+a.mode:''}`;
+    const sub=app?a.sub:`CLAUDE · ID ${a.short} · ${a.n} 条会话`;
+    let line=a.line;
+    if(!app){
+      if(a.current)line=!ST.sync?'Claude 现在登录的就是这个账号':SYNCED?'已同步 · 备份库里的都在这个账号里了':`可同步到这个账号 +${ST.sync.newRecords+ST.sync.updatedRecords} 条`;
+      else line=a.backupN?`已备份 ${a.backupN} 条 · 最后活动 ${ago(Date.now()-a.lastMs)}`:'还没备份';
+    }
+    if(nd.below){
+      c.textAlign='center';
+      c.fillStyle=PAL.txt;c.font='600 14px '+FONT;c.fillText(title,x,y+66);
+      c.fillStyle=hexA(col,.9);c.font='500 10px '+MONO;c.fillText(sub,x,y+84);
+      c.fillStyle=PAL.dim;c.font='11px '+FONT;c.fillText(line,x,y+100);
+    }else{
+      const right=x>cx+10,lx=right?x-72:x+72,ly=y-14;
+      c.textAlign=right?'right':'left';
+      c.fillStyle=PAL.txt;c.font='600 14px '+FONT;c.fillText(title,lx,ly);
+      c.fillStyle=hexA(col,.9);c.font='500 10px '+MONO;c.fillText(sub,lx,ly+18);
+      c.fillStyle=PAL.dim;c.font='11px '+FONT;c.fillText(line,lx,ly+35);
+    }
   });
-  if(!N.length){c.fillStyle=PAL.dim;c.font='13px '+FONT;c.textAlign='center';c.fillText('还没有发现 Claude 的会话数据',cx,cy+110);}
+  if(!ACC.length){c.fillStyle=PAL.dim;c.font='13px '+FONT;c.textAlign='center';c.fillText('这台电脑上还没有发现 Claude 的账号和会话',cx,h*.16);}
 }
 function renderRecent(){
-  const ev=allHistory().slice(0,6);
   const items=[];
-  if(ST.sync&&!SYNCED&&CURACC)items.push([PAL.am,`当前账号 ${CURACC.k} 等待同步`,`可新增 ${ST.sync.newRecords} 条、更新 ${ST.sync.updatedRecords} 条会话`,0]);
+  if(ST.sync&&!SYNCED&&CURACC)items.push([PAL.am,`Claude ${CURACC.name}（当前登录）可以同步`,`备份里有 ${ST.sync.newRecords} 条新会话、${ST.sync.updatedRecords} 条更新，点「全部同步到这台」`,0]);
   const cr=cxRelay();
+  if(cr.k==='vanished')items.push([PAL.am,'Codex 一下少了很多会话',`这台比上次备份少了 ${ST.codex.sync.vanished} 条（备份库里都在），点「全部同步到这台」时会问你要不要加回来`,0]);
   if(cr.k==='pending'||cr.k==='both')items.push([PAL.am,'Codex 可以同步',`备份里有 ${ST.codex.sync.toHere} 条会话这台没有或更新`,0]);
-  for(const e of ev){const t=Date.now()-parseTime(e.time);
+  const ev=[];
+  for(const e of allHistory().slice(0,8)){const t=Date.now()-parseTime(e.time);
     if(e.app==='codex'){
-      if(e.kind==='backup')items.push([PAL.vi,'Codex 备份完成',`${e.machine} · 更新 ${e.files} 个文件 · ${e.size} · ${e.sessions} 条会话`,t]);
-      else items.push([e.undone?PAL.dim:PAL.vi,(e.undone?'已撤销 · ':'')+'Codex 同步到 '+e.machine,`换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边`,t]);
+      if(e.kind==='backup')ev.push([PAL.vi,'Codex 备份完成',`${e.machine} · 更新 ${e.files} 个文件 · ${e.size} · ${e.sessions} 条会话`,t]);
+      else ev.push([e.undone?PAL.dim:PAL.vi,(e.undone?'已撤销 · ':'')+'Codex 同步到 '+e.machine,`换上 ${e.placed} 项 · 原来的 ${e.moved} 项已存到一边`,t]);
       continue;}
-    if(e.kind==='backup')items.push([PAL.cy,'备份完成',`新增/更新 ${e.files} 个文件 · ${e.size} · 共 ${e.sessions} 条会话`,t]);
-    else items.push([e.undone?PAL.dim:PAL.gr,(e.undone?'已撤销 · ':'')+'恢复到 '+accLabel(e.target),`新建 ${e.added} 个文件 · 替换 ${e.replaced} 个`,t]);}
+    if(e.kind==='backup')ev.push([PAL.cy,'Claude 备份完成',`新增/更新 ${e.files} 个文件 · ${e.size} · 共 ${e.sessions} 条会话`,t]);
+    else ev.push([e.undone?PAL.dim:PAL.gr,(e.undone?'已撤销 · ':'')+'Claude 同步到 '+accLabel(e.target),`新建 ${e.added} 个文件 · 替换 ${e.replaced} 个`,t]);}
+  for(const r of (WE.list||[]).slice(0,6))if(r.exportedAt)ev.push([PAL.gr,'网页导出 · '+(r.title||'未命名'),`${r.site==='chatgpt'?'ChatGPT':'Claude'} 分享链接 · ${r.messages} 条消息`,Date.now()-r.exportedAt]);
+  ev.sort((a,b)=>a[3]-b[3]);items.push(...ev);
   $('#recent').innerHTML=items.slice(0,5).map(([c,b,s,t])=>`<div class="ritem"><i style="color:${c}"></i><div><b>${esc(b)}</b><span>${esc(s)}</span></div><time>${ago(t)}</time></div>`).join('')
-    ||'<div class="empty">还没有任何记录。<br>点右上角「一键同步」开始第一次备份。</div>';
+    ||'<div class="empty">还没有任何记录。<br>点右上角「全部备份」开始第一次备份。</div>';
 }
-function accLabel(target){const a=accOf(target);return a?(a.current?'当前账号 '+a.k:'账号 '+a.k):String(target||'').split('/').slice(1,2).map(x=>x.slice(0,8)).join('');}
-function setIntegrity(){
+function accLabel(target){const a=accOf(target);return a?a.label:String(target||'').split('/').slice(1,2).map(x=>x.slice(0,8)).join('');}
+function setIntegrity(anim=true){
   const s=ST.status,v=ST.vault,n=s.sessions.length,pct=n?Math.round(s.withTranscript/n*100):0;
-  const arc=$('#integArc');arc.style.transition='none';arc.style.strokeDashoffset=339.3;void arc.getBBox();
-  requestAnimationFrame(()=>{arc.style.transition='stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)';arc.style.strokeDashoffset=339.3*(1-pct/100);});
-  countUp($('#integNum'),pct,1600);
+  if(anim){
+    const arc=$('#integArc');arc.style.transition='none';arc.style.strokeDashoffset=339.3;void arc.getBBox();
+    requestAnimationFrame(()=>{arc.style.transition='stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)';arc.style.strokeDashoffset=339.3*(1-pct/100);});
+    countUp($('#integNum'),pct,1600);
+  }
   const row=(ok,a,b)=>`<div><i style="${ok?'':`border-color:rgba(${PAL.amr},.6);color:var(--amber)`}">${ok?'✓':'!'}</i>${a}<b>${b}</b></div>`;
-  $('#integChk').innerHTML=row(n>0,'会话列表',`${n} 条`)+row(s.withTranscript===n&&n>0,'聊天正文',`${s.withTranscript} / ${n} · ${bytes(v.transcriptBytes).s}`)
-    +row(true,'项目记忆',`${v.memoryFiles} 个`)+row(true,'文件快照',`${v.fileHistoryFiles.toLocaleString('en-US')} 个`)+row(v.claudeMd,'全局规则',v.claudeMd?'CLAUDE.md':'未发现');
+  const cx=ST.codex&&!ST.codex.error?ST.codex:null,cb=cx&&cx.backup,L=WE.list||[];
+  $('#integChk').innerHTML=row(n>0,'Claude 会话',`${n} 条`)+row(s.withTranscript===n&&n>0,'Claude 正文',`${s.withTranscript} / ${n} · ${bytes(v.transcriptBytes).s}`)
+    +row(true,'项目记忆',`${v.memoryFiles} 个`)+row(v.claudeMd,'全局规则',v.claudeMd?'CLAUDE.md':'未发现')
+    +row(!!cb||!(cx&&cx.live.exists),'Codex 会话',cb?`${cb.visible} 条`:cx&&cx.live.exists?'还没备份':'这台没有')
+    +row(true,'网页导出',`${L.length} 条`);
+}
+/** 上面四张卡片：Claude、Codex、网页导出、备份库。点前三张进对应的页面。 */
+function ovStats(){
+  const s=ST.status,c=ST.codex&&!ST.codex.error?ST.codex:null,cb=c&&c.backup,y=c&&c.sync||{toHere:0,toVault:0};
+  countUp($('#stCl'),s.sessions.length,1500);
+  const syncTxt=!CURACC?'这台没登录 Claude':!ST.sync?'':SYNCED?'<em>已同步</em>':`<em class="am">可同步 +${ST.sync.newRecords+ST.sync.updatedRecords}</em>`;
+  $('#stClD').innerHTML=`${ACC.length} 个账号${CURACC?` · 当前 ${esc(CURACC.name)}`:''}${syncTxt?' · '+syncTxt:''}`;
+  countUp($('#stCx'),cb?cb.visible:0,1500);
+  const nm=(y.machines||[]).length;
+  $('#stCxD').innerHTML=!c?(ST.codex?'读取出错':'读取中…'):!cb?(c.live.exists?`这台 ${c.live.visible} 条 · <em class="am">还没备份</em>`:'这台没有 Codex'):`${nm||1} 台电脑 · ${cb.incomplete?'<em class="am">上次备份没做完</em>':y.vanished?`<em class="am">${y.vanished} 条等你确认</em>`:y.toHere?`<em class="am">可同步 +${y.toHere}</em>`:y.toVault?`<em class="am">${y.toVault} 条待备份</em>`:'<em>已同步</em>'}`;
+  ovWebStat(true);
+  const sz=bytes(vaultBytes());countUp($('#stVa'),sz.v,1500,sz.dec);$('#stVaU').textContent=sz.u;
+  const lb=allHistory().find(e=>e.kind==='backup');
+  $('#stVaD').innerHTML=`最近备份 ${lb?ago(Date.now()-parseTime(lb.time)):'<em class="am">还没有</em>'} · 只增不减`;
+  // 迷你折线：最近的备份里会话数、大小的变化
+  const bk=s.history.filter(e=>e.kind==='backup').slice(0,18).reverse();
+  const cxh=(c&&c.history||[]).filter(e=>e.kind==='backup').slice(0,18).reverse();
+  spark($('[data-spark="1"]'),bk.map(e=>e.sessions),11);
+  spark($('[data-spark="2"]'),cxh.map(e=>e.sessions),22);
+  spark($('[data-spark="4"]'),bk.map(e=>parseSize(e.size)),44);
+}
+function ovWebStat(anim=false){
+  const L=WE.list||[],gpt=L.filter(r=>r.site==='chatgpt').length,last=L.reduce((m,r)=>Math.max(m,r.exportedAt||0),0);
+  if(anim)countUp($('#stWe'),L.length,1500);else $('#stWe').textContent=L.length;
+  $('#stWeD').innerHTML=L.length?`ChatGPT ${gpt} · Claude ${L.length-gpt} · 最近 ${ago(Date.now()-last)}`:'还没导出过 · 只存档，不能还原';
+  const ts=L.map(r=>r.exportedAt||0).filter(Boolean).sort((a,b)=>a-b);
+  spark($('[data-spark="3"]'),ts.length>=2?ts.slice(-18).map((_,i,arr)=>ts.length-arr.length+i+1):null,33);
 }
 VIEWS.overview={enter(){
   if(!ST)return;
-  const s=ST.status,v=ST.vault,nAcc=ACC.length,tx=bytes(v.transcriptBytes);
-  countUp($('#stAcc'),nAcc,1500);
-  $('#stAccD').innerHTML=ACC.length?ACC.map(a=>`<span style="color:${a.color}">${a.k}</span>`).join(' · ')+(CURACC?` · <em>当前 ${CURACC.k}</em>`:''):'还没有账号';
-  countUp($('#stSess'),s.sessions.length,1500);
-  const month=s.sessions.filter(r=>Date.now()-r.createdMs<30*864e5).length;
-  $('#stSessD').innerHTML=`近 30 天新建 <em>+${month}</em>`;
-  countUp($('#stTx'),tx.v,1500,tx.dec);$('#stTxU').textContent=tx.u;
-  $('#stTxD').innerHTML=`${v.transcripts} 份聊天正文 · <em>${s.sessions.length&&s.withTranscript===s.sessions.length?'完整':s.withTranscript+' / '+s.sessions.length}</em>`;
-  countUp($('#stCur'),CURACC?CURACC.n:0,1500);
-  $('#stCurD').innerHTML=CURACC?(ST.sync?(SYNCED?'<em>已同步</em>':`可同步 <em>+${ST.sync.newRecords}</em>`):'')+' · '+CURACC.k+' '+CURACC.short:'未检测到 Claude';
-  // 迷你折线：最近的备份里会话数的变化
-  const bk=s.history.filter(e=>e.kind==='backup').slice(0,18).reverse();
-  spark($('[data-spark="1"]'),null,11);
-  spark($('[data-spark="2"]'),bk.map(e=>e.sessions),22);
-  spark($('[data-spark="3"]'),bk.map(e=>parseSize(e.size)),33);
-  spark($('[data-spark="4"]'),null,44);
-  setIntegrity();renderRecent();
+  ovStats();setIntegrity();renderRecent();
+  // 网页导出的清单不在 state 里：进来时读一次（5 秒内不重复读）
+  if(Date.now()-OV.webAt>5000){OV.webAt=Date.now();
+    call('webExports').then(r=>{WE.list=r.list;WE.dir=r.dir;if(CUR==='overview'){ovWebStat();setIntegrity(false);renderRecent();}}).catch(()=>{});}
 },frame:drawMap};
 
+/** 全部备份：这台的 Claude、Codex 都存进备份库（App 开着也可以，只写备份库）。返回每家的结果，没做的是 null。 */
+async function backupAll(say){
+  const out={claude:null,codex:null,errors:[]};
+  let n=0;const off=ARK?ARK.onProgress(p=>{if(p.op==='backup'&&p.phase==='copy'){n++;say(`备份 Claude · ${n} 个文件`);}}):()=>{};
+  try{
+    say('备份 Claude…');
+    try{out.claude=await call('backup');}catch(e){out.errors.push(['Claude',e]);}
+    if(cxOk()&&ST.codex.live.exists){
+      say('备份 Codex…');
+      try{out.codex=await call('codexBackup');}catch(e){if(e.code!=='NO_CODEX')out.errors.push(['Codex',e]);}
+    }
+  }finally{off();}
+  await refresh().catch(()=>{});
+  return out;
+}
+/** 刚才那次备份做了什么（一句话）。 */
+function backupLine(r){
+  const p=[];
+  if(r.claude)p.push(r.claude.files?`Claude 新增/更新 ${r.claude.files} 个文件`:'Claude 没有新内容');
+  if(r.codex)p.push(r.codex.added||r.codex.updated?`Codex 新加 ${r.codex.added||0} 条、更新 ${r.codex.updated||0} 条`:'Codex 没有新内容');
+  return p.join('，')||'没有要备份的';
+}
+/** 备份时发现备份库里有比这台还新的版本（来自别的电脑）：说清楚新的留着、没被盖掉；当前账号真有东西可同步时才叫用户去同步。 */
+function aheadToast(n,where){
+  if(!n)return;
+  const can=!!(ST&&ST.sync&&!SYNCED);
+  toast('新的版本留着了',`有 ${n} 个 Claude 文件，备份库里的比这台的还新（来自别的电脑），这次备份没有拿这台的旧版本去盖。${can?`要在这台用上，点${where}。`:'同步时用的就是新的，不用另外处理。'}`,can?'warn':'info',8000);
+}
+function ovLock(on){OV.busy=on;$('#btnBackup').disabled=on;$('#btnSyncAll').disabled=on;}
 $('#btnBackup').onclick=async()=>{
-  const b=$('#btnBackup');if(b.disabled)return;b.disabled=true;b.textContent='备份中…';SFX.engage();
-  const off=ARK?ARK.onProgress(p=>{if(p.op==='backup'&&p.phase==='copy'){PROG.n++;PROG.b+=p.bytes;b.textContent=`备份中 · ${PROG.n} 个文件`;}}):()=>{};
-  const PROG={n:0,b:0};
-  try{const r=await call('backup');await refresh();toast('备份完成',`新增/更新 ${r.files} 个文件（${bytes(r.bytes).s}），备份里共 ${r.sessions} 条会话`,'ok',5200);
-    if(r.ahead)toast('备份里有更新的版本',`${r.ahead} 个文件比这台电脑上的还新（来自别的电脑），保留了备份里的。要在这台电脑上接着用，请做一次同步。`,'warn',7000);}
-  catch(e){toast('备份没有完成',e.message,'warn',7000);}
-  finally{off();b.disabled=false;b.textContent='⤓ 立即备份';}
+  if(OV.busy)return;ovLock(true);SFX.engage();
+  const lb=$('#btnBackup span'),say=t=>{lb.textContent=t;};
+  try{
+    const r=await backupAll(say);
+    const parts=[];
+    if(r.claude)parts.push(`Claude：新增/更新 ${r.claude.files} 个文件，备份里共 ${r.claude.sessions} 条会话`);
+    if(r.codex)parts.push(`Codex：备份里共 ${r.codex.visible} 条会话${r.codex.added?`，新加 ${r.codex.added} 条`:''}${r.codex.updated?`，更新 ${r.codex.updated} 条`:''}`);
+    if(parts.length)toast(r.errors.length?'只备份了一部分':'全部备份完成',parts.join('；'),r.errors.length?'warn':'ok',7000);
+    for(const [app,e] of r.errors)toast(`${app} 没有备份`,e.message,'warn',8000);
+    if(r.claude)aheadToast(r.claude.ahead,'「全部同步到这台」');
+    if(r.codex&&r.codex.vanishedNew)await cxVanishAsk(r.codex.vanished,r.codex.vanishedAt,r.codex.vanishedUpTo);
+  }finally{ovLock(false);say('⤓ 全部备份');}
 };
+{const f=$('#btnBackup').onclick;$('#btnBackup').onclick=()=>op('全部备份',f);}
+/** 全部同步到这台：先备份，再把备份库里比这台新的合进这台的 Claude（当前登录的账号）和 Codex。没有更新的就什么都不写。 */
+$('#btnSyncAll').onclick=async()=>{
+  if(OV.busy)return;ovLock(true);SFX.engage();
+  const lb=$('#btnSyncAll span'),say=t=>{lb.textContent=t;};
+  try{
+    const bk=await backupAll(say);
+    for(const [app,e] of bk.errors)toast(`${app} 没有备份`,e.message,'warn',8000);
+    // 备份没成功的那家这次不同步：同步前一定先备份好，这台还没备份的新内容才不会被盖掉
+    const bad=new Set(bk.errors.map(([app])=>app));
+    say('比对中…');
+    // skip：只是说明（没登录 Claude、哪儿都没有 Codex）；block：本该比对、这次没比成或者先留着没加的（有这些就不说「已经是最新的」）
+    let cl=null,cx=null;const skip=[],block=[];
+    if(bad.has('Claude'))block.push('Claude：备份没成功（看刚才的提示），这次不同步，这台的 Claude 没动');
+    else if(!CURACC)skip.push('Claude：这台还没登录 Claude（或者还没在「Code」栏开过会话），这次跳过');
+    else{try{cl=await call('syncModel');}catch(e){block.push('Claude：'+e.message);}}
+    if(bad.has('Codex'))block.push('Codex：备份没成功（看刚才的提示），这次不同步，这台的 Codex 没动');
+    else if(cxOk()&&ST.codex.backup){try{cx=await call('codexPlan');}catch(e){block.push('Codex：'+e.message);}}
+    else if(cxOk())skip.push('Codex：这台和备份库里都还没有 Codex 的会话');
+    else block.push(ST&&ST.codex?'Codex：读取 Codex 的情况出错，这次跳过':'Codex：还没读到 Codex 的情况，这次跳过');
+    // 这台 Codex 一下少了很多条、还没确认：先问（数据没了就加回来）
+    if(cx&&(cx.vanished||[]).length&&(await cxVanishAsk(cx.vanished,cx.vanishedAt,cx.vanishedUpTo))){
+      try{cx=await call('codexPlan');}catch(e){cx=null;block.push('Codex：'+e.message);}
+    }
+    if(cx&&(cx.vanished||[]).length)block.push(`Codex：这台一下少了的 ${cx.vanished.length} 条还在等你确认，这次先不加回来（备份库里都在，下次同步再问）`);
+    const cs=cl&&!cl.summary.nothingToDo?cl.summary:null;
+    const xa=cx?(cx.toAdd||[]).length:0,xu=cx?(cx.toUpdate||[]).length:0,xh=cx?cx.archivedAdd||0:0,xs=cx&&(xa||xu||xh)?cx:null;
+    const notes=a=>a.length?`<div class="note">${a.map(esc).join('<br>')}</div>`:'';
+    const skipHtml=notes(block)+notes(skip);
+    if(!cs&&!xs){
+      await modal(block.length?'这次没有同步':'已经是最新的',block.length?'NOTHING WRITTEN':'UP TO DATE',
+        `<p>${block.length?'这次<b>什么都没写</b>：这台的 Claude、Codex 一点没改。原因：':'备份库里<b>没有比这台更新的会话</b>，所以这次什么都没写：这台的 Claude、Codex 一点没改。'}</p>${notes(block)}
+         <ul>${cl?`<li>Claude · ${esc(CURACC.label)}：已经是最新的</li>`:''}${cx?`<li>Codex：${(cx.vanished||[]).length?'除了等你确认的那些，':''}已经是最新的，这台共 ${cx.mineCount} 条会话</li>`:''}</ul>
+         <div class="note">刚才先做了一次备份：${esc(backupLine(bk))}。这台上比备份库还新的内容（比如这几天在这台聊过、还没备份的），这样就存进备份库了，不会被旧的盖掉。</div>${notes(skip)}`,
+        [{label:'好',primary:true,value:'ok'}]);
+      return;
+    }
+    const apps=[cs&&'Claude App',xs&&'ChatGPT App'].filter(Boolean).join(' 和 ');
+    const v=await modal('全部同步到这台','SYNC ALL',
+      `<p>已经先备份好了（${esc(backupLine(bk))}）。下面这些会从备份库合进这台：<b>这台原有的会话都留着</b>，同一条取较新的；被换掉的文件先存档，可以在「安全中心」撤销。</p>
+       <div class="big four"><div><b style="color:var(--cyan)">${cs?cs.newRecords:0}</b>Claude 新建</div><div><b style="color:var(--cyan)">${cs?cs.updatedRecords:0}</b>Claude 更新</div><div><b style="color:var(--violet)">${xa}</b>Codex 新加</div><div><b style="color:var(--violet)">${xu}</b>Codex 更新</div></div>
+       <ul>
+         <li><b>Claude</b>：${cs?`写进当前登录的「${esc(CURACC.name)}」${cs.skippedDeleted?`（你删过、之后没再聊过的 ${cs.skippedDeleted} 条不恢复，备份里还在）`:''}`:cl?'已经是最新的，不用写':'这次跳过'}</li>
+         <li><b>Codex</b>：${xs?`合进这台的 Codex，同步后共 ${cx.afterCount} 条${xh?`；另有 ${xh} 条归档了的会话这台没有，也一起放回来（在 Codex 的「已归档」里）`:''}`:cx?'已经是最新的，不用写':'这次跳过'}</li>
+       </ul>${skipHtml}
+       <p class="tip">写入时 ${apps} 要是关着的。还开着的话，点「开始同步」后会请你先把它关掉（只是关掉程序，不是退出登录）。</p>`,
+      [{label:'取消',value:'no'},{label:'开始同步',primary:true,value:'yes'}]);
+    if(v!=='yes')return;
+    let clR=null,xR=null;
+    if(cs){
+      if(!(await waitClaudeQuit('写入'))){toast('已取消','没有写入任何文件','info',5000);return;}
+      say('写入 Claude…');clR=await call('restore');
+    }
+    if(xs){
+      if(!(await waitCodexQuit('同步'))){
+        await refresh().catch(()=>{});
+        toast(clR?'Codex 没有同步':'已取消',clR?'Claude 已经同步好了；Codex 这部分取消了，什么都没改':'没有写入任何文件','info',7000);return;
+      }
+      say('写入 Codex…');xR=await call('codexRestore');
+    }
+    await refresh().catch(()=>{});
+    await modal('同步完成','DONE',
+      `<p>备份库里比这台新的会话已经合进来了：</p>
+       <ul>${clR?`<li><b>Claude</b> · ${esc(CURACC?CURACC.label:'当前登录的账号')}：新建 ${cs.newRecords} 条、更新 ${cs.updatedRecords} 条会话（写入 ${clR.added} 个新文件、替换 ${clR.replaced} 个）。打开 Claude，在左侧列表里能看到。</li>`:''}
+         ${xR?`<li><b>Codex</b>：新加 ${xR.shownAdded??xR.added} 条、更新 ${xR.shownUpdated??xR.updated} 条，现在共 ${xR.afterCount??cx.afterCount} 条${xR.archivedAdded?`；另有 ${xR.archivedAdded} 条归档了的会话放回了「已归档」里`:''}。打开 ChatGPT 的 Codex 能看到（第一次打开可能要重新登录）。</li>`:''}</ul>
+       <p>原来的会话都还在。被换掉的文件存了档，要撤销到「安全中心」。</p>`,
+      [{label:'好',primary:true,value:'ok'}]);
+  }catch(e){
+    await refresh().catch(()=>{});
+    toast('同步没有完成',e.message,'warn',9000);
+  }finally{ovLock(false);say('⟲ 全部同步到这台');}
+};
+{const f=$('#btnSyncAll').onclick;$('#btnSyncAll').onclick=()=>op('全部同步到这台',f);}
 
 /* ============================================================
-   02 一键同步：会话合并引擎
+   02 Claude：备份、同步到当前登录的账号（会话合并引擎）
    时间线（秒）：0 扫描 · 2.3 比对去重 · 5.2 安全存档（在这里等用户确认、等 Claude 退出、真正写入）· 6.4 写入 · 9.6 完成
    ============================================================ */
 const SY={cv:$('#cv-sync'),ctx:$('#cv-sync').getContext('2d'),parts:[],run:false,done:false,prep:false,hold:false,
@@ -503,7 +723,7 @@ function drawSync(t){
   let inG=0,dedup=0;
   for(const p of SY.parts){if(p.gamma0)continue;if(!p.surv&&T>p.arr)dedup++;if(p.surv&&!SY.noWrite&&T>=p.d2+p.u2)inG++;}
   SY.C.forEach((C,i)=>{const s=SY.srcs[i],col=s.color;ring(c,C.x,C.y,C.R+14,hexA(col,.5),1.2);ring(c,C.x,C.y,C.R+22,hexA(col,.25),1,[2,6]);
-    c.fillStyle=col;c.font='600 13px '+MONO;c.textAlign='left';c.fillText(s.k+'  '+s.tag,C.x+C.R+30,C.y-6);
+    c.fillStyle=col;c.font='600 13px '+MONO;c.textAlign='left';c.fillText(s.tag+(s.acc&&s.acc.mode?' · '+s.acc.mode:''),C.x+C.R+30,C.y-6);
     c.fillStyle=PAL.txt;c.font='600 13px '+font;c.fillText(s.name+' · '+s.names.length+' 条',C.x+C.R+30,C.y+12);
     c.fillStyle=PAL.dim;c.font='10.5px '+font;c.fillText(T>5.2?'原数据 · 只读未改动':'来源账号',C.x+C.R+30,C.y+28);});
   if(!SY.srcs.length){c.fillStyle=PAL.dim;c.font='12px '+font;c.textAlign='left';c.fillText('备份里没有其他账号的会话',w*.05,h*.5);}
@@ -512,7 +732,7 @@ function drawSync(t){
   const gn=SY.model.target.names.length+Math.round((SY.done&&!SY.noWrite?1:prog)*realNew);
   const gp=SY.done?1+Math.sin(t*3)*.03:1;
   ring(c,G.x,G.y,(G.R+16)*gp,hexA(gcol,.6),1.5);ring(c,G.x,G.y,G.R+26,hexA(gcol,.25),1,[3,7]);
-  c.textAlign='center';c.fillStyle=gcol;c.font='600 13px '+MONO;c.fillText((tgt?tgt.k+'  '+tgt.tag:'TARGET')+' · 当前账号',G.x,G.y-G.R-38);
+  c.textAlign='center';c.fillStyle=gcol;c.font='600 13px '+MONO;c.fillText((tgt?tgt.name:'TARGET')+' · 当前登录',G.x,G.y-G.R-38);
   c.fillStyle=PAL.txt;c.font='500 30px '+MONO;c.fillText(gn,G.x,G.y+G.R+62);
   c.fillStyle=PAL.dim;c.font='11px '+font;c.fillText('条会话',G.x,G.y+G.R+80);
   const K=SY.core;c.save();c.translate(K.x,K.y);
@@ -555,7 +775,7 @@ function syScript(model){
   const sm=model.summary,L=[],t=CURACC;
   L.push([0,'INIT',`载入备份库 · ${SY.srcs.length+1} 个账号`]);
   SY.srcs.slice(0,3).forEach((s,i)=>L.push([.45+i*.45,'SCAN',`${s.name} · ${s.names.length} 条会话`]));
-  L.push([1.6,'SCAN',`当前账号 ${t?t.k:''} · ${model.target.names.length} 条会话`]);
+  L.push([1.6,'SCAN',`当前登录的${t?t.name:'账号'} · ${model.target.names.length} 条会话`]);
   L.push([1.95,'SCAN',`正文关联 ${ST.status.withTranscript}/${ST.status.sessions.length} ✓`]);
   L.push([2.4,'DIFF',`比对 ${SY.copies+model.target.names.length} 条记录`]);
   L.push([3.7,'DIFF',SY.dups?`${SY.dups} 条重复 → 留最新版`:'没有重复的会话']);
@@ -575,14 +795,14 @@ async function syStart(){
   syLog('BACKUP','先备份本机所有账号 …');
   const prog={n:0,b:0},off=ARK.onProgress(p=>{if(p.op==='backup'&&p.phase==='copy'){prog.n++;prog.b+=p.bytes;SY.prepText=`已复制 ${prog.n} 个文件 · ${bytes(prog.b).s}`;}});
   try{
-    const b=await call('backup');off();
+    const b=await call('backup');off();SY.bk=b;
     syLog('BACKUP',`备份完成 · 新增/更新 ${b.files} 个文件（${bytes(b.bytes).s}）`);
     if(b.ahead)syLog('WAIT',`${b.ahead} 个文件备份里的更新（来自别的电脑），已保留`);
     await refresh();
     const model=await call('syncModel');
     SY.model=model;buildSync(model);SY.log=syScript(model);
     SY.noWrite=model.summary.nothingToDo;
-    $('#syRoute').innerHTML=`来源 <b>${SY.srcs.map(s=>s.k).join(' · ')||'—'}</b> → 目标 <b>${CURACC.k} 当前账号</b>`;
+    $('#syRoute').innerHTML=`来源 <b>${SY.srcs.map(s=>s.name).join('、')||'—'}</b> → 目标 <b>${CURACC.label}</b>`;
     SY.prep=false;SY.t0=performance.now();SY.T=0;
     setTimeout(()=>toast('开始同步',`正在比对 ${SY.srcs.length+1} 个账号的会话`,'info',3000),200);
   }catch(e){off();syFail(e);}
@@ -591,12 +811,13 @@ async function syStart(){
 async function syGate(){
   const sm=SY.model.summary,resume=()=>{SY.t0+=performance.now()-SY.holdAt;SY.hold=false;SY.passed=true;};
   if(sm.nothingToDo){SY.noWrite=true;SY.log.push([5.85,'SAFE','无需写入任何文件'],[6.5,'DONE','当前账号已经是最新的']);resume();return;}
-  let html=`<p>会话会写进<b>当前账号 ${CURACC.k}</b>（${esc(CURACC.mode||'Claude')} · ${esc(CURACC.short)}）。以前的账号只读，不会改动。</p>
+  let html=`<p>会话会写进<b>当前登录的${esc(CURACC.name)}</b>（${esc(CURACC.mode||'Claude')} · ID ${esc(CURACC.short)}）。别的账号只读，不会改动。</p>
     <div class="big"><div><b style="color:var(--cyan)">${sm.newRecords}</b><small>新建会话</small></div><div><b style="color:var(--violet)">${sm.updatedRecords}</b><small>更新会话</small></div><div><b>${sm.addFiles+sm.updateFiles}</b><small>聊天正文等文件</small></div></div>`;
   if(sm.updatedRecords||sm.updateFiles)html+=`<p>被更新的 ${sm.updatedRecords+sm.updateFiles} 个文件，原来的版本会先存进恢复记录，随时可以在「安全中心」撤销。</p>`;
   if(sm.noTranscript)html+=`<div class="note">${sm.noTranscript} 条会话没有聊天正文（备份之前就被 Claude 清理了），点开会是空的。</div>`;
   if(sm.lostCwd.length)html+=`<div class="note">这台电脑上没有下面这些项目文件夹，对应的会话可能打不开（换了电脑或用户名时常见，把项目拷过来就好）：<ul>${sm.lostCwd.slice(0,6).map(c=>`<li>${esc(c)}</li>`).join('')}${sm.lostCwd.length>6?`<li>…共 ${sm.lostCwd.length} 个</li>`:''}</ul></div>`;
   if(sm.split)html+=`<div class="note">${sm.split} 份聊天正文在这台电脑和备份里各有新内容（同一会话在两处分别聊过），保留这台电脑上的。</div>`;
+  html+=`<p class="tip">写入时 Claude App 要是关着的。还开着的话，点「确认写入」后会请你先把它关掉（只是关掉程序，不是退出登录）。</p>`;
   syLog('WAIT','等待确认写入 …');
   const v=await modal('确认写入当前账号','CONFIRM',html,[{label:'取消',value:'no'},{label:'确认写入',primary:true,value:'yes'}]);
   if(v!=='yes'){syCancel('已取消，没有写入任何文件');return;}
@@ -604,7 +825,7 @@ async function syGate(){
   syLog('SAFE',sm.updatedRecords||sm.updateFiles?'替换前原文件先存档':'只新建，不替换任何文件');
   try{
     const r=await call('restore');SY.res=r;
-    SY.log.push([6.5,'WRITE',`写入当前账号 ${CURACC.k} …`],[8.45,'WRITE',`新建 ${r.added} 个文件 · 替换 ${r.replaced} 个`],[9.0,'VERIFY','写入清单已保存']);
+    SY.log.push([6.5,'WRITE',`写入${CURACC.label} …`],[8.45,'WRITE',`新建 ${r.added} 个文件 · 替换 ${r.replaced} 个`],[9.0,'VERIFY','写入清单已保存']);
     resume();
   }catch(e){syFail(e);}
 }
@@ -618,23 +839,37 @@ async function syFinish(){
   await refresh().catch(()=>{});
   const tot=CURACC?CURACC.n:0;
   $('#syRes').classList.remove('hide');countUp($('#rNew'),SY.noWrite?0:sm.newRecords,900);countUp($('#rDup'),SY.dups,900);$('#rRep').textContent=SY.noWrite?0:sm.updatedRecords;
-  $('#rLine').innerHTML=`当前账号 ${CURACC?CURACC.k:''} 现有 <b>${tot}</b> 条会话`;
-  if(SY.noWrite)toast('已经是最新的','备份已更新；当前账号不缺任何会话','ok',5200);
+  $('#rLine').innerHTML=`${CURACC?esc(CURACC.label):'当前账号'} 现有 <b>${tot}</b> 条会话`;
+  if(SY.noWrite)toast('已经是最新的',`备份库里没有比${CURACC?CURACC.label:'当前账号'}更新的会话，什么都没写。${SY.bk&&SY.bk.files?`这台的新内容（${SY.bk.files} 个文件）刚才先存进了备份库，不会被旧的盖掉。`:'这台和备份库本来就一致。'}`,'ok',8000);
   else toast('同步完成',`当前账号新建 ${sm.newRecords} 条、更新 ${sm.updatedRecords} 条会话。请打开 Claude 查看左侧列表。`,'ok',7000);
 }
-$('#engage').onclick=syStart;
+const syGo=()=>op('Claude 同步到这台',syStart);
+$('#engage').onclick=syGo;
+$('#sySync').onclick=syGo;
+/** 只备份：这台所有 Claude 账号的会话存进备份库（Claude 开着也可以，只写备份库）。 */
+$('#syBackup').onclick=async()=>{
+  const b=$('#syBackup'),lb=$('#syBackup span');if(b.disabled||SY.run)return;b.disabled=true;lb.textContent='备份中…';SFX.engage();
+  let n=0;const off=ARK?ARK.onProgress(p=>{if(p.op==='backup'&&p.phase==='copy'){n++;lb.textContent=`备份中 · ${n} 个文件`;}}):()=>{};
+  try{const r=await call('backup');await refresh();toast('Claude 已备份',`新增/更新 ${r.files} 个文件（${bytes(r.bytes).s}），备份里共 ${r.sessions} 条会话`,'ok',5200);
+    aheadToast(r.ahead,'「同步到这台」');}
+  catch(e){toast('备份没有完成',e.message,'warn',7000);}
+  finally{off();b.disabled=false;lb.textContent='⤓ 只备份';}
+};
+{const f=$('#syBackup').onclick;$('#syBackup').onclick=()=>op('Claude 备份',f);}
 function syReset(){if(SY.run)return;SY.done=false;SY.model=null;SY.parts=[];$('#engage').classList.remove('hide');
-  $('#syLog').innerHTML='<div class="ln idle">等待指令 … 点击「开始同步」<span class="cur"></span></div>';$('#syClock').textContent='00:00.0';
+  $('#syLog').innerHTML='<div class="ln idle">等待指令 … 点「同步到这台」<span class="cur"></span></div>';$('#syClock').textContent='00:00.0';
   $$('#syStep .step').forEach((s,i)=>{s.className='step';s.querySelector('i').textContent=i+1;});$('#syStage .live').textContent='READY';
   $('#syRes').classList.add('hide');$('#rNew').textContent='0';$('#rDup').textContent='0';$('#rRep').textContent='0';$('#rLine').textContent='—';}
-VIEWS.sync={frame:drawSync,primary:syStart,reset:syReset,enter(){
-  if(!SY.run&&!SY.done&&ST){const others=ACC.filter(a=>!a.current&&a.backupN);$('#syRoute').innerHTML=`来源 <b>${others.map(a=>a.k).join(' · ')||'—'}</b> → 目标 <b>${CURACC?CURACC.k+' 当前账号':'—'}</b>`;}
+VIEWS.sync={frame:drawSync,primary:syGo,reset:syReset,enter(){
+  if(!SY.run&&!SY.done&&ST){const others=ACC.filter(a=>!a.current&&a.backupN);$('#syRoute').innerHTML=`来源 <b>${others.map(a=>a.name).join('、')||'—'}</b> → 目标 <b>${CURACC?CURACC.label:'—'}</b>`;}
 }};
 
 /* ============================================================
-   05 局域网同步：从另一台电脑把最新备份拿过来（方向固定：左边另一台 → 右边这台）
+   05 局域网同步：两台电脑互传备份。拿过来（左边另一台 → 右边这台），或者发过去（点中间的箭头换方向）
    ============================================================ */
-const MG={state:'idle',serving:null,flow:0,ph:0,lastT:0,pct:0,part:'',kinds:null,lens:[1,1,1],pk:[],prog:null,doneAt:0,sent:0,served:null};
+const MG={state:'idle',dir:'pull',serving:null,flow:0,ph:0,lastT:0,pct:0,part:'',kinds:null,lens:[1,1,1],pk:[],prog:null,doneAt:0,sent:0,served:null};
+/** 数据从右边（这台）流向左边：这台在被别的电脑拿，或者选了「发过去」。 */
+const mgRev=()=>!!MG.serving||MG.dir==='push';
 const PT={L:210,R:1090};
 const CODES=[
   '{"cliSessionId":"…","title":"…","lastActivityAt":…,"cwd":"…"}  {"cliSessionId":"…',
@@ -664,11 +899,11 @@ function devIcon(kind){
     :'<rect x="7" y="5" width="26" height="17" rx="2"/><path d="M3 24h34l-2 3H5z"/>';
 }
 const arcY=k=>k==='desktop'?239:248;
-function arcD(c){const l=[PT.L,arcY(MG.kinds&&MG.kinds.L)],r=[PT.R,arcY(MG.kinds&&MG.kinds.R)],a=MG.serving?r:l,b=MG.serving?l:r;return `M${a[0]} ${a[1]} Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`;}
+function arcD(c){const l=[PT.L,arcY(MG.kinds&&MG.kinds.L)],r=[PT.R,arcY(MG.kinds&&MG.kinds.R)],a=mgRev()?r:l,b=mgRev()?l:r;return `M${a[0]} ${a[1]} Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`;}
 function setArcs(){
   $('#arcA').setAttribute('d',arcD([650,-120]));$('#arcB').setAttribute('d',arcD([650,-190]));$('#arcC').setAttribute('d',arcD([650,-55]));
   MG.lens=['#arcA','#arcB','#arcC'].map(s=>{try{return $(s).getTotalLength()||1;}catch(e){return 1;}});
-  const src=MG.serving?'R':'L',dst=MG.serving?'L':'R';
+  const src=mgRev()?'R':'L',dst=mgRev()?'L':'R';
   $('#emit').setAttribute('cx',PT[src]);$('#emit').setAttribute('cy',arcY(MG.kinds&&MG.kinds[src]));
   $('#recv').setAttribute('cx',PT[dst]);$('#recv').setAttribute('cy',arcY(MG.kinds&&MG.kinds[dst]));
   $('#doneMark').setAttribute('transform',`translate(${PT[dst]} 150)`);
@@ -682,26 +917,41 @@ function setArcs(){
   let p='';for(let i=0;i<18;i++)p+=`<g class="pkt" style="opacity:0"><rect class="pk-glow" x="-9" y="-6" width="18" height="12" rx="4" filter="url(#fPkt)"/><rect class="pk-core" x="-6" y="-3.5" width="12" height="7" rx="2"/></g>`;
   $('#pkts').innerHTML=p;MG.pk=$$('#pkts .pkt');
 })();
-/** 两边的电脑：左边是另一台（拿它的备份），右边是这台；这台在发给别人时方向反过来。 */
+/** 两边的电脑：左边是另一台，右边是这台。拿过来：左 → 右；发过去、或者别的电脑来拿这台的：右 → 左。 */
 function mgRoles(){
-  const st=LN.st,me=st?st.name:(ST?ST.device.name:'这台电脑'),peer=LN.sel&&lnPeer(LN.sel),srv=MG.serving;
+  const st=LN.st,me=st?st.name:(ST?ST.device.name:'这台电脑'),peer=LN.sel&&lnPeer(LN.sel),srv=MG.serving,push=!srv&&MG.dir==='push',rev=!!srv||push;
   const other=srv?srv.name:(peer?peer.name:'另一台电脑');
   $('#nameL').textContent=other;$('#nameR').textContent=me;
-  $('#roleL').textContent=srv?'TARGET · 来拿备份的电脑':'SOURCE · 拿它的备份';$('#roleL').setAttribute('class','devrole '+(srv?'dst':'src'));
-  $('#roleR').textContent=srv?'SOURCE · 这台在发送':'TARGET · 这台';$('#roleR').setAttribute('class','devrole '+(srv?'src':'dst'));
+  $('#roleL').textContent=srv?'TARGET · 来拿备份的电脑':push?'TARGET · 发给它':'SOURCE · 拿它的备份';$('#roleL').setAttribute('class','devrole '+(rev?'dst':'src'));
+  $('#roleR').textContent=srv?'SOURCE · 这台在发送':push?'SOURCE · 这台':'TARGET · 这台';$('#roleR').setAttribute('class','devrole '+(rev?'src':'dst'));
   $('#selL').textContent=other;$('#selR').textContent=me;
-  $('#selRoleL').textContent=srv?'TO · 来拿的电脑':'FROM';$('#swapBtn').classList.toggle('rev',!!srv);$('#selRoleR').textContent=srv?'FROM · 这台':'TO · 这台';
+  $('#selRoleL').textContent=srv?'来拿的电脑 · TO':push?'发到 · TO':'从 · FROM';$('#selRoleR').textContent=rev?'从这台 · FROM':'到这台 · TO';
+  const sw=$('#swapBtn'),lock=!!srv||LN.pulling||LN.pushing;
+  sw.classList.toggle('rev',rev);sw.disabled=lock;
+  sw.title=lock?'正在传，传完才能换方向':push?'现在是「发过去」：把这台的备份发到另一台。点一下换成「拿过来」':'现在是「拿过来」：把另一台的备份拿到这台。点一下换成「发过去」';
   const kinds={L:(srv?(lnPeer(srv.id)||{}).kind:peer&&peer.kind)||'laptop',R:(st&&st.kind)||'laptop'};
-  if(!MG.kinds||MG.kinds.L!==kinds.L||MG.kinds.R!==kinds.R||MG.kinds.srv!==!!srv){
-    MG.kinds={...kinds,srv:!!srv};
+  if(!MG.kinds||MG.kinds.L!==kinds.L||MG.kinds.R!==kinds.R||MG.kinds.rev!==rev){
+    MG.kinds={...kinds,rev};
     $('#devL').innerHTML=devMarkup(PT.L,kinds.L,9);$('#devR').innerHTML=devMarkup(PT.R,kinds.R,11);setArcs();
   }
-  mgRows();
+  mgRows();mgHint();
+}
+/** 舞台下面的说明：选好电脑和方向以后，要注意什么、传完还差哪一步。 */
+function mgHint(){
+  const el=$('#mgHint');if(!el)return;
+  const peer=LN.sel&&lnPeer(LN.sel),n=peer?`「${peer.name}」`:'另一台';
+  let t='';
+  if(['idle','fail'].includes(MG.state)&&!LN.pulling&&!LN.pushing){
+    if(!peer)t='先配对一台电脑：两台都打开会话方舟，一台点「配对新电脑」，另一台点「搜索附近的电脑」，输入 4 位配对码。';
+    else if(MG.dir==='push')t=`发过去：${n}要开着会话方舟，并打开「允许其他电脑来同步」。这台会先自动备份一次，不用提前点备份。\n发过去的先进那台的备份库，再到那台的 Claude 或 Codex 页点「同步到这台」才会进去。点上面中间的箭头可以换成「拿过来」。`;
+    else t=`拿过来：${n}要开着会话方舟，并打开「允许其他电脑来同步」。开始时它会先自动备份一次，不用提前点备份。\n拿到的先进这台的备份库，再到 Claude 或 Codex 页点「同步到这台」才会进去。点上面中间的箭头可以换成「发过去」。`;
+  }
+  el.textContent=t;el.classList.toggle('hide',!t);
 }
 /** 屏幕上的数据行：发送的一方满的，接收的一方随进度填满。 */
 function mgRows(){
-  const src=MG.serving?'#devR':'#devL',dst=MG.serving?'#devL':'#devR',n=Math.round(MG.pct*8);
-  const recv=['transfer','merge','done','serve-send'].includes(MG.state);
+  const src=mgRev()?'#devR':'#devL',dst=mgRev()?'#devL':'#devR',n=Math.round(MG.pct*8);
+  const recv=['transfer','merge','done','serve-send','push-merge'].includes(MG.state);
   $$(src+' .row').forEach(g=>g.setAttribute('opacity',1));
   $$(dst+' .row').forEach((g,i)=>g.setAttribute('opacity',MG.state==='done'?1:recv&&i<n?1:.22));
 }
@@ -710,8 +960,8 @@ function mgProg(p){
   el.style.strokeDasharray=`${(L*clamp(p)).toFixed(1)} ${L.toFixed(1)}`;
 }
 function mgFrame(t){
-  [['tpA',0],['tpB',.4],['tpC',.75],['tpD',.2]].forEach(([id,ph],i)=>{const off=(((t*.02*(1+i*.15)+ph)%1.3)-.6)*100;$('#'+id).setAttribute('startOffset',(MG.serving?100-off-40:off).toFixed(2)+'%');});
-  $('#arcDash').style.strokeDashoffset=((MG.serving?1:-1)*t*20*(1+MG.flow*3)).toFixed(1);
+  [['tpA',0],['tpB',.4],['tpC',.75],['tpD',.2]].forEach(([id,ph],i)=>{const off=(((t*.02*(1+i*.15)+ph)%1.3)-.6)*100;$('#'+id).setAttribute('startOffset',(mgRev()?100-off-40:off).toFixed(2)+'%');});
+  $('#arcDash').style.strokeDashoffset=((mgRev()?1:-1)*t*20*(1+MG.flow*3)).toFixed(1);
   const dt=Math.min(.1,Math.max(0,t-(MG.lastT||t)));MG.lastT=t;
   if(MG.flow>0){
     MG.ph+=dt*(.14+.55*MG.flow);
@@ -723,26 +973,27 @@ function mgFrame(t){
     });
   }else if(MG.pk.length&&MG.pk[0].style.opacity!=='0')MG.pk.forEach(g=>g.style.opacity='0');
   // 对方在备份自己：发送一方的屏幕闪；合并中：接收一方的光点一跳一跳
-  const busySrc=MG.state==='prepare'||MG.state==='select'||MG.state==='serve-prep'||MG.state==='serve-select';
+  const busySrc=MG.state==='prepare'||MG.state==='select'||MG.state==='serve-prep'||MG.state==='serve-select'||MG.state==='push-prep';
   $('#emit').setAttribute('r',busySrc?(14+6*Math.sin(t*6)).toFixed(1):MG.flow>0?(15+3*Math.sin(t*9)).toFixed(1):'14');
   $('#recv').setAttribute('r',MG.state==='merge'?(16+8*Math.abs(Math.sin(t*4))).toFixed(1):MG.flow>0?(14+3*Math.sin(t*9+1)).toFixed(1):'14');
-  if(busySrc&&Math.floor(t*8)!==MG.blink){MG.blink=Math.floor(t*8);const r=mulberry32(MG.blink);$$((MG.serving?'#devR':'#devL')+' .row').forEach(g=>g.setAttribute('opacity',r()>.35?1:.2));}
+  if(busySrc&&Math.floor(t*8)!==MG.blink){MG.blink=Math.floor(t*8);const r=mulberry32(MG.blink);$$((mgRev()?'#devR':'#devL')+' .row').forEach(g=>g.setAttribute('opacity',r()>.35?1:.2));}
 }
 const MG_TEXT={idle:'待命 · STANDBY',connect:'连接中 · CONNECTING',prepare:'对方正在备份自己 · PREPARING',choose:'挑要同步的内容 · CHOOSE',
   select:'对方在准备挑中的部分 · PACKING',transfer:'传输中 · TRANSFER',merge:'合进备份库 · MERGING',done:'完成 · DONE',fail:'没有完成 · FAILED',
-  'serve-prep':'先给这台备份一次 · PREPARING','serve-wait':'对方在挑要同步的内容 · WAITING','serve-select':'准备挑中的部分 · PACKING','serve-send':'发送中 · SENDING','serve-done':'发送完成 · SENT'};
+  'serve-prep':'先给这台备份一次 · PREPARING','serve-wait':'对方在挑要同步的内容 · WAITING','serve-select':'准备挑中的部分 · PACKING','serve-send':'发送中 · SENDING','serve-done':'发送完成 · SENT',
+  'push-prep':'先给这台备份一次 · PREPARING','push-choose':'挑要发过去的内容 · CHOOSE','push-wait':'等对方来拿 · WAITING','push-merge':'对方在合进它的备份库 · MERGING'};
 /** 切换舞台状态：文字、动画、下面的卡片。 */
 function mgSet(state,extra={}){
   MG.state=state;Object.assign(MG,extra);
   const flow={transfer:MG.flow||.25,'serve-send':.45}[state];MG.flow=flow||0;
-  if(!['transfer','merge','done','serve-send','serve-done'].includes(state))MG.pct=0;
-  if(state==='done'||state==='serve-done')MG.pct=1;
-  const stg=$('#mgStage');stg.className='panel mg-stage st-'+state+(['connect','prepare','choose','select','transfer','merge','serve-prep','serve-wait','serve-select','serve-send'].includes(state)?' active':'')+(state==='done'||state==='serve-done'?' finished':'');
+  if(!['transfer','merge','done','serve-send','serve-done','push-merge'].includes(state))MG.pct=0;
+  if(state==='done'||state==='serve-done'||state==='push-merge')MG.pct=1;
+  const stg=$('#mgStage');stg.className='panel mg-stage st-'+state+(['connect','prepare','choose','select','transfer','merge','serve-prep','serve-wait','serve-select','serve-send','push-prep','push-choose','push-wait','push-merge'].includes(state)?' active':'')+(state==='done'||state==='serve-done'?' finished':'');
   const name=(MG.served&&MG.served.name)||'';
   $('#mgStatus').textContent=(state.startsWith('serve')&&name?`「${name}」`:'')+MG_TEXT[state];
   $('#mgPct').textContent=['transfer','merge','done','serve-send','serve-done'].includes(state)?(state==='serve-send'?(MG.sent?MG.sent+' 个文件':'…'):Math.round(MG.pct*100)+'%'):'';
   if(!['transfer','serve-send'].includes(state))$('#mgFile').textContent=extra.file||'';
-  mgProg(MG.pct);mgRows();renderChan();
+  mgProg(MG.pct);mgRows();renderChan();mgHint();
 }
 
 /* ---------- 下面的卡片：Claude Code、Codex、文件、速率 ---------- */
@@ -755,9 +1006,9 @@ function renderChan(){
       if(!p||!p.files&&!(MG.sel&&MG.sel[key]!=='none')){em='没选';val='—';sub='这次不同步';}
       else{pct=p.total?p.got/p.total:1;em=st==='merge'?'合并中':st==='done'?'已合进备份库':pct>=1?'已传完':'传输中';
         val=`${bytes(p.got).s}<small> / ${bytes(p.total).s}</small>`;sub=p.files?`${p.done||0} / ${p.files} 个文件要传`:'没变化，直接用本机的';}
-    }else if(cat&&['choose','select'].includes(st)){
-      const c=cat[key];em=MG.sel?(MG.sel[key]==='none'?'没选':MG.sel[key]==='all'?'全部':'部分'):'可选';
-      val=c?`${c.n}<small> 条会话</small>`:'—';sub=c?`对方备份里 · ${bytes(c.bytes).s}`:'对方没有';
+    }else if(cat&&['choose','select','push-choose'].includes(st)){
+      const c=cat[key],who=st==='push-choose'?'这台':'对方';em=MG.sel?(MG.sel[key]==='none'?'没选':MG.sel[key]==='all'?'全部':'部分'):'可选';
+      val=c?`${c.n}<small> 条会话</small>`:'—';sub=c?`${who}备份里 · ${bytes(c.bytes).s}`:`${who}没有`;
     }else{
       em='待命';
       if(key==='claude'&&ST&&ST.status){val=`${ST.status.sessions.length}<small> 条会话</small>`;sub='这台的备份库';}
@@ -772,7 +1023,8 @@ function renderChan(){
     const d=(P.parts?(P.parts.claude.done||0)+(P.parts.codex.done||0):0);files=`${d}<small> / ${P.files||0}</small>`;fsub=P.all>P.files?`另有 ${P.all-P.files} 个没变化，直接用本机的`:'个文件要传';
     const sec=Math.max(.5,(Date.now()-LN.t0)/1000);mbps=(P.got||0)/1048576/sec;
     if(st==='transfer'&&mbps>0&&P.total>P.got)eta=`还要约 ${fmtSec((P.total-P.got)/1048576/mbps)}`;
-  }else if(st.startsWith('serve')){files=`${MG.sent||0}<small> 个</small>`;fsub=st==='serve-send'?'正在发给对方':st==='serve-done'?'已经发完':'等对方开始拿';eta=MG_TEXT[st].split(' · ')[0];}
+  }else if(st.startsWith('push')&&st!=='push-merge'){files='—';fsub='还没开始发';eta=MG_TEXT[st].split(' · ')[0];
+  }else if(st.startsWith('serve')||st==='push-merge'){files=`${MG.sent||0}<small> 个</small>`;fsub=st==='serve-send'?'正在发给对方':st==='serve-done'?'已经发完':'等对方开始拿';eta=MG_TEXT[st].split(' · ')[0];}
   $('#chan').innerHTML=card('claude','Claude Code','var(--cyan)','c-claude')+card('codex','Codex','var(--violet)','c-codex')
     +`<div class="panel ch c-files"><div class="t"><i></i><span>文件 · FILES</span></div><div class="val"><b>${files}</b></div><div class="sub">${esc(fsub)}</div></div>`
     +`<div class="panel speed"><div class="k">传输速率 · THROUGHPUT</div><b>${mbps.toFixed(1)}<u>MB/s</u></b><div class="eta">${esc(eta)}</div></div>`;
@@ -781,11 +1033,13 @@ const fmtSec=s=>s<60?`${Math.ceil(s)} 秒`:s<3600?`${Math.ceil(s/60)} 分钟`:`$
 VIEWS.migrate={frame:mgFrame,enter(){mgRoles();renderChan();lnLoad().then(()=>{if(Date.now()-LN.scanAt>8000)lnScan(true);});}};
 
 /* ---------- 局域网：开关、配对、搜索、同步 ---------- */
-const LN={st:null,found:[],sel:null,scanning:false,scanAt:0,pulling:false,t0:0,pairWait:null};
+const LN={st:null,found:[],sel:null,scanning:false,scanAt:0,pulling:false,pushing:false,incoming:null,t0:0,pairWait:null};
 function lnPeer(id){
   const p=(LN.st&&LN.st.peers||[]).find(x=>x.id===id),f=LN.found.find(x=>x.id===id);
   if(!p&&!f)return null;
-  return {id,name:(f&&f.name)||(p&&p.name)||'另一台电脑',host:(f&&f.host)||(p&&p.host),port:(f&&f.port)||(p&&p.port),paired:!!p,online:!!f,
+  // name：界面上显示的名字（用户起的备注优先）；dev：它自己的电脑名
+  const dev=(f&&f.name)||(p&&p.name)||'';
+  return {id,name:(p&&p.note)||dev||'另一台电脑',dev,note:(p&&p.note)||'',host:(f&&f.host)||(p&&p.host),port:(f&&f.port)||(p&&p.port),paired:!!p,online:!!f,
     lastSync:p&&p.lastSync,kind:(f&&f.kind)||(p&&p.kind)||'',lastApps:p&&p.lastApps,v:f&&f.v,pairing:!!(f&&f.pairing)};
 }
 async function lnLoad(){try{LN.st=await call('lanState');}catch(e){LN.st=null;}lnRender();}
@@ -802,7 +1056,7 @@ function lnRender(){
   if(!st){$('#lnPeers').innerHTML='<div class="ln-empty">读取中…</div>';return;}
   $('#lnSw').classList.toggle('on',st.enabled&&st.running);
   $('#lnDot').className='dot'+(st.running?' pulse':' amber');
-  $('#lnTag').textContent=st.serving?`「${st.serving.name}」正在从这台同步`:st.running?'允许其他电脑来同步 · 已打开':'允许其他电脑来同步';
+  $('#lnTag').textContent=st.serving?`「${st.serving.name}」正在从这台同步`:st.enabled&&st.running?'允许其他电脑来同步 · 已打开':'允许其他电脑来同步';
   $('#lnMe').textContent=st.name;$('#meIco').innerHTML=devIcon(st.kind);
   $('#lnAddr').textContent=st.running?`${st.addresses.join('、')||'没有网络'} · 端口 ${st.port}`:'没打开开关：别的电脑找不到这台';
   const paired=(st.peers||[]).map(p=>lnPeer(p.id)).filter(Boolean).sort((a,b)=>(b.online-a.online)||((b.lastSync||0)-(a.lastSync||0)));
@@ -812,7 +1066,8 @@ function lnRender(){
   const ico=k=>`<svg class="pi" viewBox="0 0 40 30">${devIcon(k)}</svg>`;
   $('#lnPairedN').textContent=paired.length?paired.length+' 台':'';
   $('#lnPeers').innerHTML=paired.map(p=>`<div class="ln-p${p.id===LN.sel?' sel':''}${p.online?' online':''}" data-id="${esc(p.id)}">${ico(p.kind)}
-    <div><b>${esc(p.name)}</b><small>${st.serving&&st.serving.id===p.id?'<i class="dot on"></i>正在从这台拿备份':`<i class="dot${p.online?' on':''}"></i>${p.online?'在线':'现在没找到'}${p.lastSync?' · 上次同步 '+ago(Date.now()-p.lastSync):' · 还没同步过'}`}</small></div>
+    <div><b title="${esc(p.note?'备注「'+p.note+'」 · 它自己的名字「'+p.dev+'」':p.name)}">${esc(p.name)}${p.note&&p.dev&&p.dev!==p.note?`<em>${esc(p.dev)}</em>`:''}</b><small>${st.serving&&st.serving.id===p.id?'<i class="dot on"></i>正在从这台拿备份':`<i class="dot${p.online?' on':''}"></i>${p.online?'在线':'现在没找到'}${p.lastSync?' · 上次同步 '+ago(Date.now()-p.lastSync):' · 还没同步过'}`}</small></div>
+    <button class="ln-x ln-ed" data-ren="${esc(p.id)}" title="改名：给这台电脑起个好认的名字（只在这台显示）">✎</button>
     <button class="ln-x" data-un="${esc(p.id)}" title="取消配对：取消以后两台都不能再互相拿备份，要重新配对">✕</button></div>`).join('')
     ||'<div class="ln-empty">还没有配对过的电脑。<br>两台都打开会话方舟：一台打开上面的开关、点「配对新电脑」；另一台点「搜索附近的电脑」，在「附近的电脑」里点「配对」，输入配对码。</div>';
   $('#lnNearN').textContent=near.length?near.length+' 台':'';
@@ -823,17 +1078,18 @@ function lnRender(){
   $$('#lnPeers .ln-p').forEach(el=>el.onclick=ev=>{if(ev.target.closest('button'))return;LN.sel=el.dataset.id;SFX.tick();lnRender();});
   $$('#lnNear [data-pair]').forEach(b=>b.onclick=()=>lnPairWith(lnPeer(b.dataset.pair)));
   $$('#lnPeers [data-un]').forEach(b=>b.onclick=()=>lnUnpair(lnPeer(b.dataset.un)));
+  $$('#lnPeers [data-ren]').forEach(b=>b.onclick=()=>lnRename(lnPeer(b.dataset.ren)));
   const sel=LN.sel&&lnPeer(LN.sel);
-  const g=$('#mgGo');g.disabled=LN.pulling||!sel||!!st.serving;
-  g.textContent=LN.pulling?'同步中…':st.serving?'这台正在发送…':!sel?'先配对一台电脑':`从「${sel.name}」同步过来`;
-  const nb=$('#lnBadge');if(st.serving){nb.style.display='';nb.textContent='发送';}else nb.style.display='none';
+  const g=$('#mgGo');g.disabled=LN.pulling||LN.pushing||!sel||!!st.serving;
+  g.textContent=LN.incoming?'正在接收…':LN.pulling?'同步中…':LN.pushing?'发送中…':st.serving?'这台正在发送…':!sel?'先配对一台电脑':MG.dir==='push'?`发到「${sel.name}」`:`从「${sel.name}」同步过来`;
+  const nb=$('#lnBadge');if(st.serving||LN.pushing){nb.style.display='';nb.textContent='发送';}else if(LN.incoming){nb.style.display='';nb.textContent='接收';}else nb.style.display='none';
   mgRoles();
 }
 $('#lnSw').onclick=async()=>{
   const on=!(LN.st&&LN.st.enabled&&LN.st.running);SFX.tick();
   try{
     LN.st=await call('lanEnable',on);lnRender();
-    if(on)toast('已打开','配对过的电脑现在可以来拿这台的备份。第一次打开时，系统可能会问是否允许「会话方舟」接受网络连接、查找本地网络上的设备，请点允许','ok',9000);
+    if(on)toast('已打开','配对过的电脑现在可以来拿这台的备份，也可以把它的备份发到这台（只进这台的备份库）。第一次打开时，系统可能会问是否允许「会话方舟」接受网络连接、查找本地网络上的设备，请点允许','ok',9000);
   }catch(e){toast('没能打开',e.message,'warn',8000);await lnLoad();}
 };
 $('#lnPairBtn').onclick=async()=>{
@@ -843,16 +1099,18 @@ $('#lnPairBtn').onclick=async()=>{
   const p=modal('配对新电脑','PAIRING',
     `<p>在另一台电脑上打开会话方舟 → 局域网同步 → 搜索附近的电脑，在「附近的电脑」里找到「<b>${esc(LN.st.name)}</b>」点「配对」，输入下面的配对码：</p>
      <div class="ln-code">${String(r.code).split('').map(d=>`<i>${esc(d)}</i>`).join('')}</div><p style="text-align:center;color:var(--dim)" id="lnLeft">10 分钟内有效 · 只能用一次</p>
-     <div class="note">配对以后，那台电脑可以随时来拿这台的备份（只要这台开着会话方舟、打开了开关）。不认识的电脑不要给它配对码；输错 5 次这个配对码就作废。</div>`,
+     <div class="note">配对以后，两台可以互相拿备份、发备份（只要对方开着会话方舟、打开了开关）。收到的只进备份库，不动 Claude、Codex。不认识的电脑不要给它配对码；输错 5 次这个配对码就作废。</div>`,
     [{label:'取消',value:'cancel'}]);
+  const me=MODAL;
   const timer=setInterval(()=>{
     const left=Math.max(0,r.expires-Date.now()),el=$('#lnLeft');
-    if(el)el.textContent=`还剩 ${Math.floor(left/60000)} 分 ${Math.floor(left/1000)%60} 秒 · 只能用一次`;
-    if(!left&&MODAL)MODAL.close();
+    if(el&&MODAL===me)el.textContent=`还剩 ${Math.floor(left/60000)} 分 ${Math.floor(left/1000)%60} 秒 · 只能用一次`;
+    if(!left)me.close();
   },1000);
-  LN.pairWait=()=>{if(MODAL)MODAL.close();};
-  const v=await p;clearInterval(timer);LN.pairWait=null;
-  if(v==='cancel')call('lanPairCancel').catch(()=>{});
+  let paired=false;
+  LN.pairWait=()=>{paired=true;me.close();};
+  await p;clearInterval(timer);LN.pairWait=null;
+  if(!paired)call('lanPairCancel').catch(()=>{}); // 点了取消、按了 Esc、到时间了：这个配对码作废
   lnLoad();
 };
 async function lnPairWith(peer,manual=false){
@@ -887,6 +1145,29 @@ async function lnUnpair(peer){
     [{label:'不取消',value:'no'},{label:'取消配对',primary:true,value:'yes'}]);
   if(v!=='yes')return;
   try{LN.st=await call('lanUnpair',peer.id);if(LN.sel===peer.id)LN.sel=null;lnRender();}catch(e){toast('没有取消',e.message,'warn',6000);}
+}
+
+/** 给已配对的电脑起备注：只改这台上显示的名字，对方电脑上不变；留空就用它自己的名字。 */
+async function lnRename(peer){
+  if(!peer)return;
+  const p=modal('给这台电脑改个名字','RENAME',
+    `<p>起个自己好认的名字，比如「书房的 Mac mini」「公司笔记本」。只改<b>这台</b>上显示的名字，那台电脑上不变，也不影响配对和同步。</p>
+     <p>它自己的名字是「<b>${esc(peer.dev||'另一台电脑')}</b>」。留空就用回这个。</p>
+     <input class="ln-in name" id="lnNote" maxlength="24" autocomplete="off" spellcheck="false">`,
+    [{label:'取消',value:'no'},{label:'保存',primary:true,value:'yes'}]);
+  const inp=$('#lnNote');
+  if(inp){inp.value=peer.note||'';inp.placeholder=peer.dev||'';
+    setTimeout(()=>{inp.focus();inp.select();},60);
+    inp.onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing){const b=$('#mA button[data-i="1"]');if(b)b.click();}};}
+  const v=await p;
+  if(v!=='yes')return;
+  // 对话框关掉以后输入框还在（只是隐藏），值还能读到
+  const note=(($('#lnNote')||{}).value||'').trim();
+  if(note===(peer.note||''))return;
+  try{LN.st=await call('lanRename',peer.id,note);lnRender();
+    const now=lnPeer(peer.id);
+    toast('改好了',note?`以后这台电脑显示为「${now?now.name:note}」`:`用回它自己的名字「${peer.dev}」`,'ok',4500);}
+  catch(e){toast('没有改名',e.message,'warn',6000);}
 }
 
 /* ---------- 挑要同步的内容：整个 App、某几个项目、某几条对话 ---------- */
@@ -948,10 +1229,10 @@ function pkRender(){
   $$('#pkApps .pk-app').forEach(el=>{const a=el.dataset.app,x=PK.st[a],t=pkStats(a);
     el.classList.toggle('cur',a===app);el.classList.toggle('off',!x.on||!x.has);
     el.querySelector('.pk-c').className='pk-c '+(!x.has||!x.on?'none':t.v==='all'?'all':t.v==='none'?'none':'some');
-    el.querySelector('small').textContent=!x.has?'对方没有这部分':!x.on?'这次不同步':t.v==='all'?`全部 · ${x.n!=null?x.n+' 条 · ':''}${bytes(x.bytes).s}`:`已选 ${t.n} 条 · 约 ${bytes(t.bytes).s}`;});
+    el.querySelector('small').textContent=!x.has?(PK.push?'这台没有这部分':'对方没有这部分'):!x.on?(PK.push?'这次不发':'这次不同步'):t.v==='all'?`全部 · ${x.n!=null?x.n+' 条 · ':''}${bytes(x.bytes).s}`:`已选 ${t.n} 条 · 约 ${bytes(t.bytes).s}`;});
   let h='';
-  if(!s.has)h=`<div class="pk-msg">对方的备份库里没有 ${APPS[app].name} 的会话。</div>`;
-  else if(!s.ok)h=`<div class="pk-msg">${PK.prep.v<2?`「${esc(PK.prep.from)}」上的会话方舟是旧版本，只能整个 ${APPS[app].name} 一起同步。<br>把它也更新到最新版，就能挑项目、挑对话了。`:`这部分现在读不出会话列表（那台的备份可能正在写），只能整个同步。`}<br><br>勾上上面的「${APPS[app].name}」就是全部同步。</div>`;
+  if(!s.has)h=`<div class="pk-msg">${PK.push?'这台':'对方'}的备份库里没有 ${APPS[app].name} 的会话。</div>`;
+  else if(!s.ok)h=`<div class="pk-msg">${PK.prep.v<2?`「${esc(PK.prep.from)}」上的会话方舟是旧版本，只能整个 ${APPS[app].name} 一起同步。<br>把它也更新到最新版，就能挑项目、挑对话了。`:`这部分现在读不出会话列表（${PK.push?'这台':'那台'}的备份可能正在写），只能整个${PK.push?'发':'同步'}。`}<br><br>勾上上面的「${APPS[app].name}」就是全部同步。</div>`;
   else{
     for(const g of s.groups){
       const items=g[APPS[app].items]||[];
@@ -975,7 +1256,7 @@ function pkRender(){
   const a=pkStats('claude'),b=pkStats('codex');
   const part=(name,t)=>t.v==='none'?'':t.v==='all'?`${name} 全部`:`${name} ${t.p?t.p+' 个整项目、':''}${t.n} 条`;
   const txt=[part('Claude Code',a),part('Codex',b)].filter(Boolean).join('；');
-  $('#pkSum').innerHTML=txt?`已选：${esc(txt)} · 约 <b>${bytes(a.bytes+b.bytes).s}</b>（没变的文件不用再传）`:'<span class="warn">还没选要同步的内容</span>';
+  $('#pkSum').innerHTML=txt?`已选：${esc(txt)} · 约 <b>${bytes(a.bytes+b.bytes).s}</b>（没变的文件不用再传）`:`<span class="warn">还没选要${PK.push?'发':'同步'}的内容</span>`;
   const go=$('#mA button[data-i="1"]');if(go)go.disabled=!txt;
 }
 function pkBind(){
@@ -1011,36 +1292,43 @@ function pkSetAll(on){
   for(const g of s.groups){for(const it of g[APPS[app].items]||[])on?s.chk.add(it.id):s.chk.delete(it.id);on?s.pchk.add(g.key):s.pchk.delete(g.key);}
   s.glob=on;SFX.tick();pkRender();
 }
-/** 弹出挑选框。返回挑好的内容，取消返回 null。 */
-async function lnPick(prep){
-  pkInit(prep);
+/** 弹出挑选框。push：挑这台要发过去的（目录是这台自己的）。返回挑好的内容，取消返回 null。 */
+async function lnPick(prep,push=false){
+  pkInit(prep);PK.push=push;
   const appCard=a=>`<button class="pk-app" data-app="${a}"><i class="pk-c all"></i><b>${APPS[a].name}</b><small></small></button>`;
-  const p=modal(`从「${prep.from}」同步哪些？`,'CHOOSE',
-    `<p>挑好以后传过来，<b>合进这台的备份库</b>：两边的会话都留着，同一条取较新的。只动这台的备份库，不动这台的 Claude、Codex；拿到以后再决定要不要同步进来。</p>
+  const p=modal(push?`发哪些到「${prep.to}」？`:`从「${prep.from}」同步哪些？`,'CHOOSE',
+    `${push?`<p>挑好以后发过去，<b>合进「${esc(prep.to)}」的备份库</b>：两边的会话都留着，同一条取较新的。只动那台的备份库，不动那台的 Claude、Codex；到那台上点「同步到这台」才会进去。</p>`
+      :'<p>挑好以后传过来，<b>合进这台的备份库</b>：两边的会话都留着，同一条取较新的。只动这台的备份库，不动这台的 Claude、Codex；拿到以后再决定要不要同步进来。</p>'}
      <div class="pk-apps" id="pkApps">${appCard('claude')}${appCard('codex')}</div>
      <div class="pk-tools"><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="pkQ" placeholder="搜索项目、对话标题…" spellcheck="false"></label>
        <button class="btn sm" id="pkAll">全选</button><button class="btn sm" id="pkNone">全不选</button></div>
      <div class="pk-list" id="pkList"></div>
      <div class="pk-sum" id="pkSum"></div>`,
-    [{label:'取消',value:'no'},{label:'开始同步',primary:true,value:'yes'}],{cls:'wide'});
+    [{label:'取消',value:'no'},{label:push?'开始发送':'开始同步',primary:true,value:'yes'}],{cls:'wide'});
+  PK.modal=MODAL;
   pkBind();pkRender();
   const v=await p;
-  if(v!=='yes'||!PK)return null;
+  if(v!=='yes'||!PK){PK=null;return null;}
   const sel={claude:pkSel('claude'),codex:pkSel('codex')};
   MG.sel={claude:typeof sel.claude==='string'?sel.claude:'some',codex:typeof sel.codex==='string'?sel.codex:'some'};
   PK=null;
   return sel.claude==='none'&&sel.codex==='none'?null:sel;
 }
 
-$('#mgGo').onclick=async()=>{
-  const peer=LN.sel&&lnPeer(LN.sel);if(!peer||!peer.paired||LN.pulling)return;
+/** 目录里每个 App 有几条会话、多大（给下面的卡片用）。 */
+function lnCounts(prep){
+  const c=prep.catalog||{},cnt=a=>{const x=c[a];return x&&x.ok?{n:x.projects.reduce((n,g)=>n+(g[APPS[a].items]||[]).length,0),bytes:prep.apps[a].bytes}:prep.apps[a].files?{n:'—',bytes:prep.apps[a].bytes}:null;};
+  return {claude:cnt('claude'),codex:cnt('codex')};
+}
+/** 拿过来：从另一台拿它的最新备份，合进这台的备份库。 */
+async function lnPull(){
+  const peer=LN.sel&&lnPeer(LN.sel);if(!peer||!peer.paired||LN.pulling||LN.pushing)return;
   LN.pulling=true;MG.prog=null;MG.cat=null;MG.sel=null;lnRender();SFX.whoosh();
   mgSet('connect');
   let prep;
   try{prep=await call('lanPrepare',peer.id);}
   catch(e){LN.pulling=false;mgSet('fail');lnRender();toast('连不上',e.message,'warn',10000);return;}
-  const c=prep.catalog||{},cnt=a=>{const x=c[a];return x&&x.ok?{n:x.projects.reduce((n,g)=>n+(g[APPS[a].items]||[]).length,0),bytes:prep.apps[a].bytes}:prep.apps[a].files?{n:'—',bytes:prep.apps[a].bytes}:null;};
-  MG.cat={claude:cnt('claude'),codex:cnt('codex')};
+  MG.cat=lnCounts(prep);
   mgSet('choose');
   if(!prep.apps.claude.files&&!prep.apps.codex.files){
     call('lanCancel').catch(()=>{});LN.pulling=false;mgSet('idle');lnRender();
@@ -1053,25 +1341,85 @@ $('#mgGo').onclick=async()=>{
     const r=await call('lanPull',sel);
     LN.pulling=false;mgSet('done');SFX.ok&&SFX.ok();
     await refresh();await lnLoad();
-    const cx=r.codex,cl=r.claude;
-    const bt=[];if(cx)bt.push({label:'Codex 同步到这台',value:'codex'});if(cl)bt.push({label:'Claude 一键同步',value:'claude'});
-    if(bt.length)bt[0].primary=true;
-    const act=await modal('拿到了','RECEIVED',
-      `<p>已经把「${esc(r.from)}」${r.sel&&(r.sel.claude==='some'||r.sel.codex==='some')?'挑中的部分':'的备份'}合进这台的备份库。传了 <b>${r.downloaded}</b> 个文件（${bytes(r.bytes).s}），${r.cloned} 个没变的直接用本机的。</p>
-       <div class="big"><div><b>${cx?cx.added:'—'}</b>Codex 新会话</div><div><b>${cx?cx.updated:'—'}</b>Codex 更新</div><div><b>${cl?cl.files:'—'}</b>Claude 新/更新文件</div></div>
-       <p>下一步：把备份库合进这台电脑，就能接着聊了。</p>`,
-      [{label:'以后再说',value:'no'},...bt.reverse()]);
-    if(act==='codex'){go('codex');cxRestore();}
-    else if(act==='claude'){go('sync');VIEWS.sync.primary&&VIEWS.sync.primary();}
+    lnReceived(r).catch(()=>{}); // 不等它：这次局域网同步已经做完了，「传输完成」框上的「去…同步到这台」要能直接开始
   }catch(e){
     LN.pulling=false;mgSet('fail');lnRender();
     toast('同步没有完成',e.message,'warn',10000);
   }
+}
+/** 一次传输合进了几条（对话框中间那排大数字）。 */
+const lnBig=r=>{const cx=r.codex,cl=r.claude;return `<div class="big"><div><b>${cx?cx.added:'—'}</b>Codex 新会话</div><div><b>${cx?cx.updated:'—'}</b>Codex 更新</div><div><b>${cl?cl.files:'—'}</b>Claude 新/更新文件</div></div>`;};
+const lnWhere=r=>[r.claude&&'<b>Claude</b>',r.codex&&'<b>Codex</b>'].filter(Boolean).join(' 或 ')||'<b>Claude</b> 或 <b>Codex</b>';
+/** 这次真正合进备份库的：Claude 几个文件、Codex 几条会话。 */
+const lnNew=r=>({cl:r.claude?r.claude.files||0:0,cx:r.codex?(r.codex.added||0)+(r.codex.updated||0):0});
+/** 这台收完了（自己去拿的，或者对方发过来的）：说清楚还差一步，到 Claude / Codex 页点「同步到这台」。 */
+async function lnReceived(r){
+  const some=r.sel&&(r.sel.claude==='some'||r.sel.codex==='some'),n=lnNew(r);
+  if(!n.cl&&!n.cx){
+    const msg=`「${r.from}」${some?'挑中的部分':'备份库里的'}，这台的备份库都已经有了（或者这台的更新），这次没有合进新内容。`;
+    if(MODAL){toast('传输完成',msg,'ok',9000);return;}
+    await modal('传输完成','RECEIVED',`<p>${esc(msg)}</p>${lnBig(r)}<div class="note">要是这台的 Claude、Codex 里还缺会话，到 ${lnWhere(r)} 页点「同步到这台」看看：备份库里比这台新的会合进来，原有的都留着。</div>`,[{label:'知道了',primary:true,value:'ok'}]);
+    return;
+  }
+  const html=`<p>已经把「${esc(r.from)}」${some?'挑中的部分':'的备份'}合进这台的<b>备份库</b>。传了 <b>${r.downloaded}</b> 个文件（${bytes(r.bytes).s}），${r.cloned} 个没变的直接用本机的。</p>
+     ${lnBig(r)}
+     <div class="note"><b>还差一步：</b>现在这些会话在这台的备份库里，还没进这台的 Claude、Codex。请到 ${lnWhere(r)} 页面点「同步到这台」。这台原有的会话都留着、不会丢，同一条取较新的。</div>`;
+  if(MODAL){toast('传输完成',`「${r.from}」的备份已经合进这台的备份库。还差一步：到 Claude 或 Codex 页点「同步到这台」`,'ok',15000);return;}
+  // 按钮：哪边合进来的多，哪边是主按钮（主按钮在最右）
+  const bt=[];if(r.claude)bt.push({label:'去 Claude 同步到这台',value:'claude',n:n.cl});if(r.codex)bt.push({label:'去 Codex 同步到这台',value:'codex',n:n.cx});
+  bt.sort((a,b)=>a.n-b.n);if(bt.length)bt[bt.length-1].primary=true;
+  const act=await modal('传输完成','RECEIVED',html,[{label:'以后再说',value:'no'},...bt]);
+  if(act==='codex'){go('codex');cxGo();}
+  else if(act==='claude'){go('sync');VIEWS.sync.primary&&VIEWS.sync.primary();}
+}
+/** 发过去：这台先备份、挑好要发的，再请对方来拿（对方拿完合进它的备份库才回话）。 */
+async function lnPush(){
+  const peer=LN.sel&&lnPeer(LN.sel);if(!peer||!peer.paired||LN.pulling||LN.pushing)return;
+  LN.pushing=true;MG.prog=null;MG.cat=null;MG.sel=null;MG.sent=0;lnRender();SFX.whoosh();
+  mgSet('connect');
+  let prep;
+  try{prep=await call('lanOffer',peer.id);}
+  catch(e){LN.pushing=false;mgSet('fail');lnRender();toast('发不过去',e.message,'warn',10000);return;}
+  MG.cat=lnCounts(prep);
+  mgSet('push-choose');
+  if(!prep.apps.claude.files&&!prep.apps.codex.files){
+    call('lanOfferCancel').catch(()=>{});LN.pushing=false;mgSet('idle');lnRender();
+    toast('这台没有可以发的内容','这台的备份库里还没有 Claude 或 Codex 的备份','warn',8000);return;
+  }
+  const sel=await lnPick(prep,true);
+  if(!sel){call('lanOfferCancel').catch(()=>{});LN.pushing=false;mgSet('idle');lnRender();return;}
+  LN.t0=Date.now();mgSet('push-wait');
+  try{
+    const r=await call('lanPush',sel);
+    LN.pushing=false;MG.serving=null;mgSet('serve-done');SFX.ok&&SFX.ok();await lnLoad();
+    const some=r.sel&&(r.sel.claude==='some'||r.sel.codex==='some'),n=lnNew(r);
+    if(!n.cl&&!n.cx){
+      await modal('传输完成','SENT',`<p>「${esc(r.to)}」的备份库里本来就有这些（或者比这台的还新），这次没有合进新内容。那台什么都没变。</p>${lnBig(r)}`,[{label:'知道了',primary:true,value:'ok'}]);
+      return;
+    }
+    await modal('传输完成','SENT',
+      `<p>已经把这台${some?'挑中的部分':'的备份'}发到「${esc(r.to)}」，合进了它的<b>备份库</b>。传了 <b>${r.downloaded}</b> 个文件（${bytes(r.bytes).s}），${r.cloned} 个那台本来就有。</p>
+       ${lnBig(r)}
+       <div class="note"><b>还差一步：</b>到「${esc(r.to)}」上打开会话方舟，在 ${lnWhere(r)} 页点「同步到这台」，这些会话才会出现在那台的 Claude、Codex 里。那台原有的会话都留着、不会丢。</div>`,
+      [{label:'知道了',primary:true,value:'ok'}]);
+  }catch(e){
+    // UNSURE：对方已经来拿了、之后连接断了，对方可能照样收完了：舞台回到待命，不显示「没有完成」
+    LN.pushing=false;MG.serving=null;mgSet(e.code==='UNSURE'?'idle':'fail');lnRender();
+    toast(e.code==='UNSURE'?'不知道发完没有':'没有发完',e.message,'warn',e.code==='UNSURE'?20000:10000);
+  }
+}
+$('#mgGo').onclick=()=>MG.dir==='push'?op('发到另一台',lnPush):op('局域网同步',lnPull);
+$('#swapBtn').onclick=()=>{
+  if(MG.serving||LN.pulling||LN.pushing)return;
+  MG.dir=MG.dir==='push'?'pull':'push';SFX.tick();
+  if(['done','fail','serve-done'].includes(MG.state))mgSet('idle');
+  lnRender();
 };
 if(ARK){
   ARK.onProgress(p=>{
     if(p.op!=='lan')return;
     if(p.phase==='connect')mgSet('connect');
+    else if(p.phase==='offer')mgSet('push-prep');
     else if(p.phase==='prepare')mgSet('prepare');
     else if(p.phase==='select')mgSet('select');
     else if(p.phase==='transfer'){
@@ -1091,7 +1439,7 @@ if(ARK){
     else if(ev.type==='serving'){
       MG.serving=ev.peer;MG.served=ev.peer;
       if(ev.phase==='backup'){MG.sent=0;mgSet('serve-prep');toast('有电脑来同步',`「${ev.peer.name}」正在从这台拿备份：先给这台备份一次`,'info',6000);}
-      else if(ev.phase==='choose')mgSet('serve-wait');
+      else if(ev.phase==='choose')mgSet(LN.pushing?'push-wait':'serve-wait');
       else if(ev.phase==='select')mgSet('serve-select');
       else if(ev.phase==='send')mgSet('serve-send');
       mgRoles();
@@ -1100,13 +1448,26 @@ if(ARK){
       const now=Date.now();if(!MG.chanAt||now-MG.chanAt>300){MG.chanAt=now;renderChan();}}return;}
     else if(ev.type==='served'){
       if(typeof ev.n==='number')MG.sent=ev.n;
-      mgSet(ev.ok?'serve-done':'idle');
-      if(ev.ok)toast('发送完成',`「${ev.peer.name}」已经拿到这台的备份`,'ok',6000);
-      else toast('对方没有同步',`「${ev.peer.name}」取消了这次同步，或者太久没动静自动结束了。这台什么都没改`,'info',6000);
+      mgSet(ev.ok?(LN.pushing?'push-merge':'serve-done'):'idle');
+      if(!LN.pushing){ // 发过去的那次：等对方合并完，由 lnPush 一起说
+        if(ev.ok)toast('发送完成',`「${ev.peer.name}」已经拿到这台的备份`,'ok',6000);
+        else toast('对方没有同步',`「${ev.peer.name}」取消了这次同步，或者太久没动静自动结束了。这台什么都没改`,'info',6000);
+      }
       if(!ev.ok){MG.serving=null;mgRoles();}
       setTimeout(()=>{if(MG.state==='serve-done'){MG.serving=null;mgSet('idle');mgRoles();}},6000);
     }
-    else if(ev.type==='expired'){if(PK&&MODAL)MODAL.close();toast('等太久了','这次同步已经取消（30 分钟没开始）。要同步的话重新点一次','warn',8000);}
+    else if(ev.type==='incoming'){
+      // 另一台点了「发到…」：这台自己去它那里拿（和点「从…同步过来」一样，只是它已经挑好了）
+      MG.dir='pull';MG.serving=null;LN.sel=ev.peer.id;LN.pulling=true;LN.incoming=ev.peer;LN.t0=Date.now();
+      MG.prog=null;MG.cat=null;MG.sel=ev.sel||null;mgSet('connect');
+      toast('有电脑发来备份',`「${ev.peer.name}」正在把它的备份发到这台：只合进这台的备份库，不动这台的 Claude、Codex`,'info',8000);
+    }
+    else if(ev.type==='received'){
+      LN.pulling=false;LN.incoming=null;
+      if(ev.ok){mgSet('done');SFX.ok&&SFX.ok();refresh().catch(()=>{}).then(()=>lnReceived(ev.result));}
+      else{mgSet('fail');toast('没有收完',`「${ev.peer.name}」发来的备份没有收完：${ev.message||'出错了'}`,'warn',10000);}
+    }
+    else if(ev.type==='expired'){if(PK&&PK.modal)PK.modal.close();toast('等太久了','这次同步已经取消（30 分钟没开始）。要同步的话重新点一次','warn',8000);}
     lnLoad();
   });
 }
@@ -1124,6 +1485,7 @@ function cxRelay(){
   if(!b&&!L.exists)return {k:'none',badge:null,text:'这台电脑上没有 Codex 的数据，<br>备份库里也还没有。'};
   if(!b)return {k:'nobackup',badge:'未备份',cls:'warn',dir:1,text:'<b>还没有备份过</b><br>点右上角「同步到这台」或「只备份」'};
   if(b.incomplete)return {k:'incomplete',badge:'未完成',cls:'warn',dir:1,text:'<b>上次备份没做完</b><br>再备份一次'};
+  if(y.vanished)return {k:'vanished',badge:'待确认',cls:'warn',dir:-1,text:`<b>这台一下少了 ${y.vanished} 条会话</b><br>备份库里都在 · 点「同步到这台」时会问你要不要加回来`};
   if(y.toHere&&y.toVault)return {k:'both',badge:'可同步',cls:'warn',dir:-1,text:`<b>两边都有新内容</b><br>备份里 ${y.toHere} 条、这台 ${y.toVault} 条 · 点「同步到这台」合在一起`};
   if(y.toHere)return {k:'pending',badge:'可同步',cls:'warn',dir:-1,text:`<b>备份里有 ${y.toHere} 条会话这台没有或更新</b><br>点「同步到这台」接着聊`};
   if(y.toVault)return {k:'here',badge:'待备份',cls:'warn',dir:1,text:`<b>这台有 ${y.toVault} 条新内容还没备份</b><br>${esc(b.time.slice(5,16))} 备份过 · 换电脑前再备份一次`};
@@ -1198,6 +1560,7 @@ function cxProg(on,label,pct){
   if(pct!=null)$('#cxBar').style.width=clamp(pct,0,100)+'%';
 }
 if(ARK)ARK.onProgress(p=>{
+  if(!CX.busy)return; // 总览上的「全部备份」「全部同步」也会发这些：只有 Codex 页自己在做时才画进度
   if(p.op==='codexBackup'){
     if(p.phase==='db')cxProg(true,'快照数据库 · '+p.file,null);
     else if(p.phase==='copy'){CX.acc+=p.bytes||0;cxProg(true,'复制 · '+p.file,Math.min(95,4+CX.acc/Math.max(1,CX.total)*96));}
@@ -1206,16 +1569,37 @@ if(ARK)ARK.onProgress(p=>{
 /** 等 Codex（ChatGPT）完全退出。返回 true = 已退出，false = 用户取消。 */
 async function waitCodexQuit(what){
   let run=await call('codexRunning');if(!run.length)return true;
-  const quitKey=IS_MAC?'⌘Q':'在右下角托盘图标上右键「退出」';
+  const quitKey=IS_MAC?'按 ⌘Q，或点屏幕最上面菜单栏的「ChatGPT → 退出 ChatGPT」':'在屏幕右下角托盘的 ChatGPT 图标上点右键，选「退出」';
   let cancelled=false;
-  const p=modal('请先退出 ChatGPT','WAITING',
-    `<p>${esc(what)}之前，需要先<b>完全退出 ChatGPT 桌面 App</b>（${quitKey}），命令行里的 codex 也要关掉。</p>
-     <p>Codex 开着时会一直写它的数据库，这时合并会和它打架。</p>
+  const p=modal('请先关掉 ChatGPT App','WAITING',
+    `<p>${esc(what)}之前，要先把 <b>ChatGPT 桌面 App 整个关掉</b>：${quitKey}。终端里开着的 codex 也要关掉。</p>
+     <p>这只是关掉程序，<b>不是退出登录</b>，下次打开还是你的账号。只点窗口的关闭按钮不够，App 还会在后台开着。</p>
+     <p>Codex 开着的时候一直在写它的数据库，这时合并会和它打架。所以它关掉之前，这里什么都不写。</p>
      <div class="note">还在运行：${run.slice(0,4).map(esc).join('、')}</div>
-     <div class="wait"><i class="spin"></i>正在等待退出，退出后自动继续…</div>`,
+     <div class="wait"><i class="spin"></i>正在等它关掉，关掉后自动继续。点「取消」就什么都不写。</div>`,
     [{label:'取消',value:'cancel'}]).then(v=>{cancelled=true;return v;});
-  while(!cancelled){await sleep(1200);if(cancelled)break;run=await call('codexRunning');if(!run.length){MODAL&&MODAL.close();await sleep(400);return true;}}
+  const me=MODAL;
+  while(!cancelled){await sleep(1200);if(cancelled)break;run=await call('codexRunning');if(!run.length){if(cancelled)break;me.close();await sleep(400);return true;}}
   await p;return false;
+}
+/** 这台 Codex 一下少了很多条（重装系统后先开了 ChatGPT、时间机器恢复了旧数据……）：问用户是数据没了，还是自己删的。
+ *  返回 'lost'（数据没了：不算删除，同步时加回来）/ 'mine'（自己删的：照删除算）/ null（以后再说：这次先不加回来，下次同步再问）。 */
+async function cxVanishAsk(list,at,upTo){
+  if(!list||!list.length)return null;
+  const rows=`<ul class="newer">${list.slice(0,12).map(t=>`<li>${esc(t.title||'未命名')}${t.archived?'（已归档）':''} · ${fmtStamp(t.ms)}</li>`).join('')}${list.length>12?`<li>…还有 ${list.length-12} 条</li>`:''}</ul>`;
+  const v=await modal('这台的 Codex 一下少了很多会话','CHECK',
+    `<p>和上次备份比，这台电脑上的 Codex 少了 <b>${list.length}</b> 条会话${at?`（${esc(String(at).slice(5,16))} 备份时发现的）`:''}。它们都还在备份库里，<b>没有丢</b>。</p>
+     <div class="note">${rows}</div>
+     <p>是你在 ChatGPT 里自己删的，还是数据没了（比如重装了系统、用时间机器恢复了旧数据）？</p>
+     <ul><li><b>数据没了</b>：同步到这台时把它们加回来。</li>
+       <li><b>是我自己删的</b>：以后不再同步回这台；别的电脑上没有的，也不会同步过去（之后在别处接着聊过的除外）。</li>
+       <li><b>以后再说</b>：这次先不加回来，下次同步时再问。</li></ul>`,
+    [{label:'以后再说',value:null},{label:'是我自己删的',value:'mine'},{label:'数据没了，加回来',primary:true,value:'lost'}]);
+  if(!v)return null;
+  try{await call('codexVanish',v,upTo||null);}catch(e){toast('没有记下',e.message,'warn',7000);return null;}
+  toast('记下了',v==='lost'?`这 ${list.length} 条不算删除，同步到这台时会加回来。`:`这 ${list.length} 条算你删的，以后不再同步回来（备份库里还在）。`,'ok',6000);
+  await refresh().catch(()=>{}); // 总览、Codex 页上的「等你确认」马上换掉
+  return v;
 }
 /** 备份：把这台的 Codex 合进备份库（Codex 开着也可以）。quiet：同步前自动做的那次，不弹提示。 */
 async function cxBackup(quiet=false){
@@ -1224,9 +1608,11 @@ async function cxBackup(quiet=false){
   cxProg(true,'开始备份…',2);if(!quiet)SFX.blip();
   try{
     const r=await call('codexBackup');
-    cxProg(false,`备份完成 · ${r.seconds.toFixed(1)} 秒`,100);
+    cxProg(false,`备份完成 · ${r.seconds.toFixed(1)} 秒`,100);CX.last=r;
     if(!quiet)toast('Codex 已备份',`备份库里共 ${r.visible} 条会话${r.added?` · 新加 ${r.added} 条`:''}${r.updated?` · 更新 ${r.updated} 条`:''}${r.displaced?` · ${r.displaced} 个旧文件存进了「旧版本」`:''}`,'ok',6000);
-    CX.busy=false;await refresh();return true;
+    CX.busy=false;await refresh();
+    if(!quiet&&r.vanishedNew)await cxVanishAsk(r.vanished,r.vanishedAt,r.vanishedUpTo);
+    return true;
   }catch(e){
     CX.busy=false;cxProg(false,'没有备份',0);renderCodex();
     toast('备份没有完成',e.message,'warn',8000);return false;
@@ -1235,31 +1621,43 @@ async function cxBackup(quiet=false){
 /** 同步到这台：先把这台的备份一下，再把备份库合进这台。两边的会话都留下，同一条取较新的。 */
 async function cxRestore(){
   if(CX.busy||!cxOk())return;
+  CX.last=null;
   if(ST.codex.live.exists&&!(await cxBackup(true)))return;
   let plan;
   try{plan=await call('codexPlan');}catch(e){
     if(e.code==='NO_BACKUP'){toast('还没有备份','这台电脑上也没有 Codex 的数据','warn',6000);return;}
     await modal('现在不能同步','CHECK',`<p>${esc(e.message)}</p>`,[{label:'知道了',primary:true,value:'ok'}]);return;}
-  const add=plan.toAdd||[],upd=plan.toUpdate||[];
-  if(!add.length&&!upd.length){
-    toast('已经是最新的',`这台的 Codex 和备份库一致，共 ${plan.mineCount} 条会话（已经备份好了）`,'ok',6000);return;}
+  // 这台一下少了很多条、还没确认：先问（数据没了就加回来）
+  if((plan.vanished||[]).length&&(await cxVanishAsk(plan.vanished,plan.vanishedAt,plan.vanishedUpTo))){
+    try{plan=await call('codexPlan');}catch(e){toast('现在不能同步',e.message,'warn',8000);return;}
+  }
+  const held=(plan.vanished||[]).length;
+  const heldNote=held?`这台一下少了的 ${held} 条还在等你确认，这次先不加回来（备份库里都在，下次同步再问）。`:'';
+  const add=plan.toAdd||[],upd=plan.toUpdate||[],arch=plan.archivedAdd||0;
+  if(!add.length&&!upd.length&&!arch){
+    const bk=CX.last;
+    toast(held?'这次没有同步':'已经是最新的',`备份库里没有比这台更新的 Codex 会话，什么都没写。${bk&&(bk.added||bk.updated)?`这台的新内容（新加 ${bk.added||0} 条、更新 ${bk.updated||0} 条）刚才先存进了备份库，不会被旧的盖掉。`:held?'':'这台和备份库本来就一致。'}共 ${plan.mineCount} 条会话。${heldNote}`,held?'warn':'ok',held?10000:8000);return;}
   const li=(arr)=>`<ul class="newer">${arr.slice(0,20).map(t=>`<li>${esc(t.title||'未命名')} · ${fmtStamp(t.ms)}</li>`).join('')}${arr.length>20?`<li>…还有 ${arr.length-20} 条</li>`:''}</ul>`;
   const v=await modal('同步到这台电脑','SYNC',
     `<p>把备份库（${esc((plan.machines&&plan.machines.length?plan.machines:[plan.from.name]).join('、'))}）合进这台电脑的 Codex。<b>这台原有的会话都留着</b>，同一条会话取较新的那份。</p>
      <div class="big"><div><b>${add.length}</b>新加进来</div><div><b>${upd.length}</b>换成较新的</div><div><b>${plan.afterCount}</b>同步后共有</div></div>
      ${add.length?`<div class="note">新加进来的会话：${li(add)}</div>`:''}
      ${upd.length?`<div class="note">备份里更新的会话（这台的旧版本会存到一边，不删除）：${li(upd)}</div>`:''}
+     ${arch?`<div class="note">另有 ${arch} 条归档了的会话这台没有，也一起放回来（在 Codex 的「已归档」里，不算在上面的数里）。</div>`:''}
      ${(plan.skippedDeleted||[]).length?`<div class="note">你删过、之后没在别处再聊过的 ${plan.skippedDeleted.length} 条不同步过来（备份库里还在，可以在备份档案里看）：${li(plan.skippedDeleted)}</div>`:''}
-     <p>被换掉的本机文件存到一边，可以在安全中心撤销。登录信息、设置（config.toml）、插件和日志不动。</p>`,
+     ${held?`<div class="note">${heldNote}</div>`:''}
+     <p>被换掉的本机文件存到一边，可以在安全中心撤销。登录信息、设置（config.toml）、插件和日志不动。</p>
+     <p class="tip">写入时 ChatGPT App 要是关着的。还开着的话，点「同步」后会请你先把它关掉（只是关掉程序，不是退出登录）。</p>`,
     [{label:'取消',value:'no'},{label:'同步',primary:true,value:'yes'}]);
   if(v!=='yes')return;
   if(!(await waitCodexQuit('同步')))return;
   CX.busy=true;CX.n=0;CX.items=plan.items||1;renderCodex();cxProg(true,'合并中…',3);
   try{
     const r=await call('codexRestore');
-    cxProg(false,`同步完成 · 新加 ${r.added} 条，更新 ${r.updated} 条`,100);
+    const ra=r.shownAdded??r.added,ru=r.shownUpdated??r.updated,rh=r.archivedAdded||0;
+    cxProg(false,`同步完成 · 新加 ${ra} 条，更新 ${ru} 条`,100);
     CX.busy=false;await refresh();
-    await modal('同步完成','DONE',`<p>现在可以打开 ChatGPT，在 Codex 里看到 <b>${r.afterCount??plan.afterCount}</b> 条会话：新加 <b>${r.added}</b> 条，更新 <b>${r.updated}</b> 条。</p>
+    await modal('同步完成','DONE',`<p>现在可以打开 ChatGPT，在 Codex 里看到 <b>${r.afterCount??plan.afterCount}</b> 条会话：新加 <b>${ra}</b> 条，更新 <b>${ru}</b> 条${rh?`；另有 ${rh} 条归档了的会话放回了「已归档」里`:''}。</p>
       <p>第一次打开可能要重新登录。项目文件夹（代码）本身不在同步范围里；如果项目在这台电脑上的路径不同，需要在 Codex 里重新选一下项目文件夹。</p>
       ${r.moved?`<div class="note">被换掉的本机文件保存在：${esc(r.aside)}</div>`:''}`,[{label:'好',primary:true,value:'ok'}]);
   }catch(e){CX.busy=false;cxProg(false,'没有同步',0);renderCodex();toast('同步没有完成',e.message,'warn',9000);}
@@ -1274,9 +1672,10 @@ async function cxUndo(run){
   try{const r=await call('codexUndo',run);await refresh();renderRr();toast('已撤销',`现在的数据保存在 ${basename(r.away)}`,'ok',6500);}
   catch(err){toast('撤销没有完成',err.message,'warn',7000);}
 }
-$('#cxBackup').onclick=()=>cxBackup(false);
-$('#cxRestore').onclick=()=>cxRestore();
-VIEWS.codex={enter(){renderCodex();},primary(){cxRestore();}};
+const cxGo=()=>op('Codex 同步到这台',cxRestore);
+$('#cxBackup').onclick=()=>op('Codex 备份',()=>cxBackup(false));
+$('#cxRestore').onclick=cxGo;
+VIEWS.codex={enter(){renderCodex();},primary(){cxGo();}};
 
 /* ============================================================
    04 网页导出：ChatGPT、Claude 的分享链接 → 本地 Markdown
@@ -1349,10 +1748,10 @@ VIEWS.web={enter(){if(!WE.fmt)weFmt(ST&&ST.prefs&&ST.prefs.webFormat||'md');weIn
    06 备份档案
    ============================================================ */
 const AR={f:'all',q:'',sel:null};
-function accBadges(keys){return '<span class="acc">'+keys.map(k=>{const a=accOf(k);return a?`<i style="color:${a.color}" title="${esc(a.name)}">${a.k}</i>`:'';}).join('')+'</span>';}
+function accBadges(keys){return '<span class="acc">'+keys.map(k=>{const a=accOf(k);return a?`<i style="color:${a.color}" title="${esc(a.label)}">${a.k}</i>`:'';}).join('')+'</span>';}
 function renderChips(){
   const inVault=ACC.filter(a=>a.backupN);
-  const chips=[['all','全部'],...inVault.map(a=>[a.key,(a.current?'当前 ':'账号 ')+a.k]),...(cxRows().length?[['codex','Codex']]:[]),['star','已置顶'],['arch','已归档'],['notx','无正文']];
+  const chips=[['all','全部'],...inVault.map(a=>[a.key,a.name+(a.current?'（当前）':'')]),...(cxRows().length?[['codex','Codex']]:[]),['star','已置顶'],['arch','已归档'],['notx','无正文']];
   if(!chips.some(c=>c[0]===AR.f))AR.f='all';
   $('#arChips').innerHTML=chips.map(([f,l])=>`<button data-f="${esc(f)}" class="${AR.f===f?'on':''}">${esc(l)}</button>`).join('');
   $$('#arChips button').forEach(b=>b.onclick=()=>{AR.f=b.dataset.f;SFX.tick();renderChips();renderAr();});
@@ -1374,7 +1773,7 @@ function renderAr(){
     <div class="tt">${s.starred?'<span class="star">★</span>':''}<span title="${esc(s.title)}">${esc(s.title||'未命名')}</span></div><span class="mono" title="${esc(s.cwd)}">${esc(basename(s.cwd)||'—')}</span><span>${s.codex?'<span class="tag-cx">CODEX</span>':accBadges(s.accounts)}</span>
     <span class="mono">${s.transcriptBytes?bytes(s.transcriptBytes).s:s.codex?'有':'—'}</span><span class="mono">${ago(Date.now()-s.lastActivityMs)}</span><span class="mono">${esc((s.model||'').replace(/^claude-/,'')||'—')}</span>
     ${!s.hasTranscript?'<span class="warnb">无正文</span>':s.archived?'<span class="dimb">已备份 · 已归档</span>':'<span class="okb">已备份</span>'}</div>`).join('')
-    ||`<div class="empty">${S.length?'没有匹配的会话':'备份里还没有会话。<br>点「一键同步」或总览页的「立即备份」开始第一次备份。'}</div>`;
+    ||`<div class="empty">${S.length?'没有匹配的会话':'备份里还没有会话。<br>点总览页的「全部备份」，或者 Claude 页的「只备份」开始第一次备份。'}</div>`;
   $$('#arBody .trow').forEach(r=>r.onclick=()=>openDr(r.dataset.id));
 }
 async function openDr(id){
@@ -1659,7 +2058,7 @@ function adHello(){
   const n=c&&s?(s.claude&&c.claude||0)+(s.codex&&c.codex||0)+(s.web&&c.web||0):0;
   const parts=c&&s?[s.claude&&c.claude?`Claude Code ${c.claude}`:'',s.codex&&c.codex?`Codex ${c.codex}`:'',s.web&&c.web?`网页对话 ${c.web}`:''].filter(Boolean).join(' · '):'';
   const intro=c?(n?`我会读你备份库里的 <b>${n}</b> 条会话（${esc(parts)}）${s.notes&&c.notes?`和 <b>${c.notes}</b> 份规则、记忆笔记`:''}，从里面找出你的项目进展、成长轨迹和工作习惯，给你具体的建议。只读，不改任何备份。`
-    :'备份库里还没有能看的会话。先在「一键同步」或「Codex」页做一次备份，再来找我。')
+    :'备份库里还没有能看的会话。先在总览页点「全部备份」，再来找我。')
     :'正在读取备份库…';
   const warn=AD.st&&!adReady()?`<div class="ad-warn"><span>先在右上角「模型设置」里填上你的 API Key：可以用 Claude，也可以用 DeepSeek、通义千问、Kimi 等国内模型。</span><button class="btn sm" id="adGoSet">去设置</button></div>`:'';
   const cards=((AD.st&&AD.st.quick)||[]).map((q,i)=>`<button class="ad-card" data-q="${esc(q.id)}" style="animation-delay:${i*60}ms"${AD.running?' disabled':''}><b>${esc(q.title)}</b><small>${esc(q.desc)}</small></button>`).join('');
@@ -1902,15 +2301,15 @@ async function boot(replay=false){
   if(err){line('载入备份库','ERROR',0,1);$('#stL').innerHTML=`<i class="dot amber"></i>${esc(err.message)}`;
     setTimeout(()=>{b.classList.add('gone');toast('读取失败',err.message,'warn',9000);},1200);return;}
   const s=ST.status;
-  const L_=[['载入备份库',s.sessions.length||s.history.length?'OK':'NEW'],[`映射账号 ${ACC.map(a=>a.k).join(' · ')||'—'}`,'OK'],
+  const L_=[['载入备份库',s.sessions.length||s.history.length?'OK':'NEW'],[`映射 Claude 账号 ${ACC.map(a=>a.k).join(' · ')||'—'}`,'OK'],
     [`校验会话 ${s.withTranscript} / ${s.sessions.length}`,'OK'],[`挂载聊天正文 ${bytes(ST.vault.transcriptBytes).s}`,'OK'],['系统就绪','READY']];
   const step=anim?260:0,wait=anim?Math.max(0,700-(performance.now()-t0)):0;
   L_.forEach(([a,st],i)=>setTimeout(()=>line(a,st,i,L_.length),wait+i*step));
   setTimeout(()=>{b.classList.add('gone');go(CUR);
     setTimeout(()=>{
       if(!ST.live.accounts.length)toast('没有找到 Claude 的会话','这台电脑上还没有 Claude 桌面 App「Code」栏的会话数据。','warn',7000);
-      else if(!s.sessions.length)toast('还没有备份','点「一键同步」：先备份本机所有账号，再把会话合进当前账号。','info',6500);
-      else if(ST.sync&&!SYNCED)toast('当前账号可以同步',`备份里有 ${ST.sync.newRecords} 条会话当前账号还没有，建议一键同步`,'warn',6000);
+      else if(!s.sessions.length)toast('还没有备份','点总览页右上角的「全部备份」：把这台的 Claude、Codex 都存进备份库。','info',6500);
+      else if(ST.sync&&!SYNCED)toast('Claude 可以同步',`备份里有 ${ST.sync.newRecords} 条会话当前登录的账号还没有，可以在 Claude 页点「同步到这台」`,'warn',6000);
       else if(ST.syncError&&ST.syncError.code==='EMPTY_ACCOUNT')toast('新账号还没有会话','先在 Claude 的「Code」栏随便开一个会话，再来同步。','warn',7000);
     },700);},wait+L_.length*step+(anim?450:0));
 }

@@ -360,9 +360,9 @@ function assertClaudeQuit(platform, what) {
       running = out.split('\n').some(l => l.endsWith('/Claude.app/Contents/MacOS/Claude'));
     }
   } catch {
-    throw new NoTarget(`检查不了 Claude 是否已经退出，为安全起见现在不${what}。请确认 Claude 已完全退出后再试。`, 'CHECK_FAILED');
+    throw new NoTarget(`检查不了 Claude App 是否已经关掉，为安全起见现在不${what}。请确认 Claude App 已经整个关掉（不是退出登录）后再试。`, 'CHECK_FAILED');
   }
-  if (running) throw new NoTarget(`Claude 正在运行，现在不${what}：运行中的 App 退出时会用它内存里的列表写回文件。请先完全退出 Claude。`, 'CLAUDE_RUNNING');
+  if (running) throw new NoTarget(`Claude App 还开着，现在不${what}：它关掉的那一刻会用内存里的列表写回文件。请先把 Claude App 整个关掉（不是退出登录）。`, 'CLAUDE_RUNNING');
 }
 
 // ---------- 概况（本机账号 + 备份） ----------

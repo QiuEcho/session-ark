@@ -48,6 +48,8 @@ async function run() {
       return CX.applyRestore(opts, { onProgress: progress });
     case 'codexUndo':
       return CX.undo(opts, args.run);
+    case 'codexVanish': // 用户回答「这台一下少了的那些会话」：只改备份库的 manifest
+      return CX.answerVanished(opts, args.answer, args.upTo);
     case 'codexRunning':
       return CX.codexProcesses(opts);
     // ---- 局域网（被同步的一方）：整理要发的清单和给对方挑选的目录；对方挑好以后另做只含挑中部分的文件（放在系统临时文件夹） ----

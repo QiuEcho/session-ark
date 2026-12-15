@@ -14,7 +14,7 @@ const { execFileSync } = require('child_process');
 const K = require('./kernel/core');
 const W = require('./webexport');
 const CXK = require('./kernel/codex');
-const { Lan } = require('./lan');
+const { Lan, API: LAN_API } = require('./lan');
 const crypto = require('crypto');
 
 const APP_NAME = '会话方舟';
@@ -135,6 +135,7 @@ ipcMain.handle('ark:codexBackup', wrap(exclusive(async e => runKernel('codexBack
 ipcMain.handle('ark:codexPlan', wrap(async e => runKernel('codexPlan', {}, e.sender)));
 ipcMain.handle('ark:codexRestore', wrap(exclusive(async e => runKernel('codexRestore', {}, e.sender))));
 ipcMain.handle('ark:codexUndo', wrap(exclusive(async (e, run) => runKernel('codexUndo', { run }, e.sender))));
+ipcMain.handle('ark:codexVanish', wrap(exclusive(async (e, answer, upTo) => runKernel('codexVanish', { answer: String(answer), upTo: typeof upTo === 'string' && upTo.length <= 40 ? upTo : null }, e.sender))));
 ipcMain.handle('ark:codexRunning', wrap(async e => runKernel('codexRunning', {}, e.sender)));
 // 网页导出（附加小工具）：一次只导出一个
 let exporting = false;
@@ -222,21 +223,23 @@ function lanInstance() {
     extraTargets: SANDBOX && process.env.ARK_LAN_BIND ? ['127.0.0.1'] : undefined,
     peers: () => lanPrefs().peers,
     savePeer: (id, info) => { const ps = lanPrefs().peers; ps[id] = { ...(ps[id] || {}), ...info }; savePrefs(); lanSend('ark:lan', { type: 'peers' }); },
-    prepare: async peer => {
-      if (busy) throw lanErr('BUSY', '那台电脑正在做别的任务（备份、恢复或同步），请稍后再试。');
+    prepare: async (peer, info = {}) => {
+      // 这台点了「发到对方」、对方来拿了：刚备份过、清单也做好了，直接用（busy 从那时起就一直占着）。
+      // 只认对方说明了是被请来拿的（pushed）：对方平常点「从这台同步过来」不会抢走这边正在挑的那份
+      const off = info.pushed && lanOffer && lanOffer.peerId === peer.id && lanOffer.invited ? lanOffer : null;
+      if (busy && !off) throw lanErr('BUSY', '那台电脑正在做别的任务（备份、恢复或同步），请稍后再试。');
+      if (off) { clearTimeout(off.timer); off.taken = true; lanOffer = null; }
       busy = true; // 一直占着，直到对方拿完（finish）
       try {
         lanServeEnd();
-        lanSend('ark:lan', { type: 'serving', peer, phase: 'backup' });
-        let codex = null, claude = null;
-        try { codex = await runKernel('codexBackup', {}, null); } catch (e) { if (e.code !== 'NO_CODEX') throw e; }
-        try { claude = await runKernel('backup', {}, null); } catch (e) { claude = { error: e.message }; }
-        const list = await runKernel('lanList', {}, null);
+        let pack = off && off.pack;
+        if (!pack) { lanSend('ark:lan', { type: 'serving', peer, phase: 'backup' }); pack = await lanPack(); }
+        const { list, codex, claude } = pack;
         lanServing = { peer, files: { codex: lanServeMap('codex', list.files.codex), claude: lanServeMap('claude', list.files.claude) }, tmp: null };
-        lanSend('ark:lan', { type: 'serving', peer, phase: 'choose' });
+        lanSend('ark:lan', { type: 'serving', peer, phase: 'choose', pushed: !!off });
         return { files: list.files, catalog: list.catalog, from: { name: lanName(), kind: deviceKind() },
           codex: codex ? { visible: codex.visible } : null, claude: claude && !claude.error ? { sessions: claude.sessions } : null };
-      } catch (e) { busy = false; lanServeEnd(); throw e; }
+      } catch (e) { busy = false; lanServeEnd(); setTimeout(lanTempOff, 2000); throw e; }
     },
     select: async (peer, sel) => {
       if (!lanServing || lanServing.peer.id !== peer.id) throw lanErr('BAD_REQ', '请先开始同步。');
@@ -266,12 +269,22 @@ function lanInstance() {
       const n = lanServing.sent || 0;
       lanServeEnd(); busy = false;
       // 对方拿完了：这台也记一笔「上次同步」
-      if (ok && lanPrefs().peers[peer.id]) { lanPrefs().peers[peer.id].lastSync = Date.now(); savePrefs(); }
+      if (ok && peerOf(peer.id)) { peerOf(peer.id).lastSync = Date.now(); savePrefs(); }
       lanSend('ark:lan', { type: 'served', peer, ok: !!ok, n });
+      setTimeout(lanTempOff, 2000); // 为「发到对方」临时打开的监听：等这次回话发完再关
     },
+    invite: (peer, req) => lanReceive(peer, req),
     onEvent: ev => lanSend('ark:lan', ev),
   });
   return lan;
+}
+/** 先给这台备份一次（Codex、Claude），再整理要发的清单和给对方挑的目录。 */
+async function lanPack() {
+  let codex = null, claude = null;
+  try { codex = await runKernel('codexBackup', {}, null); } catch (e) { if (e.code !== 'NO_CODEX') throw e; }
+  try { claude = await runKernel('backup', {}, null); } catch (e) { claude = { error: e.message }; }
+  const list = await runKernel('lanList', {}, null);
+  return { list, codex, claude };
 }
 async function lanStart() {
   const l = lanInstance();
@@ -283,6 +296,13 @@ async function lanStop() {
   if (lan) await lan.stop();
   if (lanTimer) { clearInterval(lanTimer); lanTimer = null; }
 }
+// 已配对电脑在界面上叫什么：用户起的备注优先，没有就用它自己的电脑名
+const peerLabel = p => (p && (p.note || p.name)) || '另一台电脑';
+/** 按编号找已配对的电脑（只认真正存着的，'__proto__' 这类名字不算）。 */
+function peerOf(id) {
+  const ps = lanPrefs().peers, k = String(id);
+  return Object.prototype.hasOwnProperty.call(ps, k) ? ps[k] : null;
+}
 function lanState() {
   const lp = lanPrefs();
   const p = lan && lan.activePairing();
@@ -292,13 +312,14 @@ function lanState() {
     pairing: p ? { code: p.code, expires: p.expires } : null,
     serving: lanServing ? lanServing.peer : null,
     choosing: lanSess ? { id: lanSess.id } : null,
-    peers: Object.entries(lp.peers).map(([id, x]) => ({ id, name: x.name, host: x.host || null, port: x.port || null, pairedAt: x.pairedAt || null,
+    peers: Object.entries(lp.peers).map(([id, x]) => ({ id, name: x.name, note: x.note || '', host: x.host || null, port: x.port || null, pairedAt: x.pairedAt || null,
       lastSync: x.lastSync || null, kind: x.kind || '', lastApps: x.lastApps || null })),
   };
 }
 ipcMain.handle('ark:lanState', wrap(async () => lanState()));
 ipcMain.handle('ark:lanEnable', wrap(async (e, on) => {
   lanPrefs().enabled = !!on; savePrefs();
+  lanTempOn = false;
   if (on) await lanStart(); else await lanStop();
   return lanState();
 }));
@@ -322,7 +343,15 @@ ipcMain.handle('ark:lanPair', wrap(async (e, host, port, code) => {
   const r = await lanInstance().pair(String(host), +port, String(code));
   return r;
 }));
-ipcMain.handle('ark:lanUnpair', wrap(async (e, id) => { delete lanPrefs().peers[id]; savePrefs(); return lanState(); }));
+// 给已配对的电脑起个备注（只存在这台，对方不知道）。留空 = 用它自己的电脑名
+ipcMain.handle('ark:lanRename', wrap(async (e, id, note) => {
+  const p = peerOf(id);
+  if (!p) throw lanErr('NOT_PAIRED', '还没有和这台电脑配对。');
+  p.note = require('./lan').peerNote(note);
+  savePrefs();
+  return lanState();
+}));
+ipcMain.handle('ark:lanUnpair', wrap(async (e, id) => { if (peerOf(id)) { delete lanPrefs().peers[String(id)]; savePrefs(); } return lanState(); }));
 
 // ----- 发起同步的一方：先连上对方、拿到目录（lanPrepare），用户挑好以后再传（lanPull），或者放弃（lanCancel） -----
 let lanSess = null; // {id, peer, list, v, keep: 定时告诉对方「还在挑」, expire: 太久不挑自动放弃}
@@ -333,18 +362,31 @@ function lanSessEnd(ok) {
   clearInterval(s.keep); clearTimeout(s.expire);
   return lanInstance().call(s.peer, 'finish', { ok: !!ok }, 5000).catch(() => {});
 }
-ipcMain.handle('ark:lanPrepare', wrap(exclusive(async (e, id) => {
+/** 进度发给界面：点按钮的那个窗口；对方请这台去拿（e 为空）时发给所有窗口。 */
+const lanProgress = e => d => {
+  if (!e) return lanSend('ark:progress', { op: 'lan', ...d });
+  if (!e.sender.isDestroyed()) e.sender.send('ark:progress', { op: 'lan', ...d });
+};
+const lanAllSender = { isDestroyed: () => false, send: (ch, d) => lanSend(ch, d) }; // 合并时的进度也发给所有窗口
+const selKind = v => (v === 'all' || v === 'none' ? v : 'some');
+/** 连上对方，请它先备份自己，拿回要发的清单和目录（给用户挑）。 */
+async function lanConnect(id, send, { addr = null, pushed = false } = {}) {
   await lanSessEnd(false);
-  const peer = lanPrefs().peers[id];
-  if (!peer) throw lanErr('NOT_PAIRED', '还没有和这台电脑配对。');
+  const saved = peerOf(id);
+  if (!saved) throw lanErr('NOT_PAIRED', '还没有和这台电脑配对。');
+  // 对方请这台去拿（发到这台）：用它连过来的地址。先只用这一次，对方答话、认得出确实是它以后再记下来
+  const peer = addr ? { ...saved, host: addr.host, port: addr.port } : saved;
   if (!peer.host || !peer.port) throw lanErr('NO_ADDR', '找不到这台电脑的地址。请确认它开着会话方舟、打开了「允许其他电脑来同步」，然后点「搜索」。');
-  const send = d => { if (!e.sender.isDestroyed()) e.sender.send('ark:progress', { op: 'lan', ...d }); };
   const l = lanInstance();
-  send({ phase: 'connect', peer: peer.name });
+  send({ phase: 'connect', peer: peerLabel(peer) });
   const hello = await l.call(peer, 'hello', {}, 10000);
-  if (hello && (hello.kind === 'laptop' || hello.kind === 'desktop') && peer.kind !== hello.kind) { peer.kind = hello.kind; savePrefs(); }
-  send({ phase: 'prepare', peer: peer.name });
-  const list = await l.call(peer, 'prepare', {}, 30 * 60 * 1000);
+  let dirty = false;
+  if (addr && (saved.host !== addr.host || saved.port !== addr.port)) { saved.host = addr.host; saved.port = addr.port; dirty = true; }
+  if (hello && (hello.kind === 'laptop' || hello.kind === 'desktop') && saved.kind !== hello.kind) { saved.kind = peer.kind = hello.kind; dirty = true; }
+  if (dirty) savePrefs();
+  send({ phase: 'prepare', peer: peerLabel(peer) });
+  // pushed：告诉对方这是它点「发到…」请这台来拿的（对方用刚做好的那份）；平常的「从…同步过来」不带
+  const list = await l.call(peer, 'prepare', pushed ? { pushed: true } : {}, 30 * 60 * 1000);
   const files = list.files || {};
   lanSess = {
     id, peer, list, v: Number(hello && hello.v) || 1,
@@ -354,10 +396,11 @@ ipcMain.handle('ark:lanPrepare', wrap(exclusive(async (e, id) => {
   const size = part => (files[part] || []).reduce((n, f) => n + (f[1] || 0), 0);
   const catalog = lanSess.v >= 2 && list.catalog && typeof list.catalog === 'object' ? list.catalog : null;
   return {
-    id, from: peer.name, v: lanSess.v, kind: peer.kind || '', catalog, lastApps: peer.lastApps || null,
+    id, from: peerLabel(peer), v: lanSess.v, kind: peer.kind || '', catalog, lastApps: peer.lastApps || null,
     apps: { claude: { files: (files.claude || []).length, bytes: size('claude') }, codex: { files: (files.codex || []).length, bytes: size('codex') } },
   };
-})));
+}
+ipcMain.handle('ark:lanPrepare', wrap(exclusive(async (e, id) => lanConnect(id, lanProgress(e)))));
 ipcMain.handle('ark:lanCancel', wrap(async () => { await lanSessEnd(false); return true; }));
 
 /** 界面发来的挑选：每个 App 是 'all'、'none'，或者 {projects, sessions/threads, global}。 */
@@ -371,14 +414,14 @@ function lanSel(x) {
   };
   return { claude: one(x && x.claude, 'sessions'), codex: one(x && x.codex, 'threads') };
 }
-ipcMain.handle('ark:lanPull', wrap(exclusive(async (e, rawSel) => {
+/** 按挑好的内容从对方那里下载，合进这台的备份库。sender：合并进度发给谁。 */
+async function lanFetch(rawSel, send, sender) {
   const s = lanSess;
   if (!s) throw lanErr('NO_SESSION', '和另一台电脑的连接已经结束了（太久没开始，或者那台关掉了）。请重新点「从…同步过来」。');
   clearInterval(s.keep); clearTimeout(s.expire);
   lanSess = null; // 之后由这里负责告诉对方结束
   const { id, peer, list } = s;
   const sel = lanSel(rawSel);
-  const send = d => { if (!e.sender.isDestroyed()) e.sender.send('ark:progress', { op: 'lan', ...d }); };
   const l = lanInstance();
   const staging = path.join(prefs.dataDir, `.局域网接收-${Date.now()}${CXK.PART}`);
   let finished = false;
@@ -389,8 +432,8 @@ ipcMain.handle('ark:lanPull', wrap(exclusive(async (e, rawSel) => {
     if (plain(sel.claude) && plain(sel.codex)) {
       files = { claude: sel.claude === 'all' ? (list.files && list.files.claude) || [] : [], codex: sel.codex === 'all' ? (list.files && list.files.codex) || [] : [] };
     } else {
-      if (s.v < 2) throw lanErr('OLD_VERSION', `「${peer.name}」上的会话方舟是旧版本，只能整个 App 一起同步。把它更新到最新版以后，就能挑项目、挑对话了。`);
-      send({ phase: 'select', peer: peer.name });
+      if (s.v < 2) throw lanErr('OLD_VERSION', `「${peerLabel(peer)}」上的会话方舟是旧版本，只能整个 App 一起同步。把它更新到最新版以后，就能挑项目、挑对话了。`);
+      send({ phase: 'select', peer: peerLabel(peer) });
       const wire = v => (v === 'all' ? { all: true } : v === 'none' ? null : v);
       const r = await l.call(peer, 'select', { sel: { claude: wire(sel.claude), codex: wire(sel.codex) } }, 30 * 60 * 1000);
       files = { claude: (r.files && r.files.claude) || [], codex: (r.files && r.files.codex) || [] };
@@ -399,22 +442,14 @@ ipcMain.handle('ark:lanPull', wrap(exclusive(async (e, rawSel) => {
         if (!keep && files.codex.length) throw lanErr('BAD_REPLY', '对方没说清楚挑中了哪些 Codex 会话。没有同步。');
       }
     }
-    const ps = lanPrefs().peers;
-    if (ps[id]) { ps[id].lastApps = { claude: sel.claude !== 'none', codex: sel.codex !== 'none' }; savePrefs(); }
-    const jobs = [];
-    for (const [part, flist] of Object.entries(files)) {
-      if (part !== 'codex' && part !== 'claude') continue;
-      for (const [rel, size, mtime, link] of flist) {
-        if (!require('./lan').safeRel(rel)) throw new Error('对方发来的文件路径不对：' + rel);
-        const base = part === 'codex' ? path.join(prefs.dataDir, 'Codex') : prefs.dataDir;
-        const sbase = part === 'codex' ? path.join(staging, 'Codex') : staging;
-        jobs.push({ part, rel, size, mtime, link, local: path.join(base, ...rel.split('/')), stage: path.join(sbase, ...rel.split('/')) });
-      }
-    }
+    if (peerOf(id)) { peerOf(id).lastApps = { claude: sel.claude !== 'none', codex: sel.codex !== 'none' }; savePrefs(); }
+    const jobs = require('./lan').planJobs(files, { staging, dataDir: prefs.dataDir, codexDirs: CXK.DIRS });
+    // 本机备份库里对应的文件：所在文件夹是链接的不算（可能指到备份库外面）
+    const localFile = j => { if (CXK.linkInPath(j.base, j.local)) return null; try { const st = fs.lstatSync(j.local); return st.isFile() ? st : null; } catch { return null; } };
     // 没变的文件（大小、修改时间都一样）直接从本机备份库克隆，不用传
-    const same = j => { if (j.link != null || j.rel === 'manifest.json') return false; try { const st = fs.lstatSync(j.local); return st.isFile() && st.size === j.size && Math.trunc(st.mtimeMs) === j.mtime; } catch { return false; } };
+    const same = j => { if (j.link != null || j.rel === 'manifest.json') return false; const st = localFile(j); return !!st && st.size === j.size && Math.trunc(st.mtimeMs) === j.mtime; };
     // Claude 那部分：这台备份库里的已经一样新或更新（大小一样、时间不早于对方），合并时本来就会跳过，干脆不拿
-    const skip = j => { if (j.part !== 'claude' || j.link != null) return false; try { const st = fs.lstatSync(j.local); return st.isFile() && st.size === j.size && Math.trunc(st.mtimeMs) >= j.mtime; } catch { return false; } };
+    const skip = j => { if (j.part !== 'claude' || j.link != null) return false; const st = localFile(j); return !!st && st.size === j.size && Math.trunc(st.mtimeMs) >= j.mtime; };
     const skipped = jobs.filter(skip).length;
     for (let i = jobs.length - 1; i >= 0; i--) if (skip(jobs[i])) jobs.splice(i, 1);
     const need = jobs.filter(j => !same(j));
@@ -423,27 +458,129 @@ ipcMain.handle('ark:lanPull', wrap(exclusive(async (e, rawSel) => {
     for (const j of need) { parts[j.part].total += j.size || 0; parts[j.part].files++; }
     let got = 0, cloned = 0;
     send({ phase: 'transfer', total, got: 0, files: need.length, all: jobs.length, parts });
-    for (const j of jobs) {
-      fs.mkdirSync(path.dirname(j.stage), { recursive: true });
-      if (j.link != null) { fs.symlinkSync(j.link, j.stage); continue; }
-      if (same(j)) { fs.copyFileSync(j.local, j.stage, fs.constants.COPYFILE_FICLONE); cloned++; }
-      else {
-        await l.download(peer, j.part, j.rel, j.stage, j.size, n => { got += n; parts[j.part].got += n; send({ phase: 'transfer', total, got, file: j.rel, part: j.part, parts }); });
-        parts[j.part].done++;
-      }
-      const t = new Date(j.mtime); fs.utimesSync(j.stage, t, t); // 保留对方的修改时间：合并时按它判断新旧
-    }
+    // 放进临时文件夹：只写在临时文件夹里面，链接最后建（见 lan.js 的 planJobs、stageJobs）
+    await require('./lan').stageJobs(jobs, staging, async j => {
+      if (same(j)) { fs.copyFileSync(j.local, j.stage, fs.constants.COPYFILE_FICLONE); cloned++; return; }
+      await l.download(peer, j.part, j.rel, j.stage, j.size, n => { got += n; parts[j.part].got += n; send({ phase: 'transfer', total, got, file: j.rel, part: j.part, parts }); });
+      parts[j.part].done++;
+    });
     await l.call(peer, 'finish', { ok: true }, 10000).catch(() => {});
     finished = true;
     send({ phase: 'merge', parts });
-    const r = await runKernel('lanAbsorb', { staging, from: peer.name, keep }, e.sender);
-    if (lanPrefs().peers[id]) { lanPrefs().peers[id].lastSync = Date.now(); savePrefs(); }
-    return { ...r, from: peer.name, downloaded: need.length, bytes: got, cloned: cloned + skipped, sel: { claude: sel.claude === 'all' ? 'all' : sel.claude === 'none' ? 'none' : 'some', codex: sel.codex === 'all' ? 'all' : sel.codex === 'none' ? 'none' : 'some' } };
+    const r = await runKernel('lanAbsorb', { staging, from: peer.name, keep }, sender);
+    if (peerOf(id)) { peerOf(id).lastSync = Date.now(); savePrefs(); }
+    return { ...r, from: peerLabel(peer), downloaded: need.length, bytes: got, cloned: cloned + skipped, sel: { claude: selKind(sel.claude), codex: selKind(sel.codex) } };
   } finally {
     if (!finished) await l.call(peer, 'finish', { ok: false }, 5000).catch(() => {});
     if (staging.includes(CXK.PART) && fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true }); // 只会是本工具自己建的临时文件夹（收到的数据已经合进备份库）
   }
-})));
+}
+ipcMain.handle('ark:lanPull', wrap(exclusive(async (e, rawSel) => lanFetch(rawSel, lanProgress(e), e.sender))));
+
+// ----- 发到对方：在这台挑好要发哪些，请对方来这台拿（对方走的还是上面「拿过来」那条路，只是不用在那台挑） -----
+let lanOffer = null; // {peerId, pack: 刚做的备份和清单, timer}；这期间 busy 一直占着，直到对方来拿（由 serve 接手）或者放弃
+let lanTempOn = false; // 开关是关着的：为了让对方能回过头来这台拿，临时打开了监听
+let lanOffering = false; // 正在准备「发到对方」（备份、做清单）：这时还没有 lanOffer，但监听不能关
+/** 临时打开的监听：用完了、开关还是关着，就关掉。 */
+function lanTempOff() {
+  if (!lanTempOn || lanOffer || lanOffering || lanServing || lanPrefs().enabled) return;
+  lanTempOn = false;
+  lanStop().catch(() => {});
+}
+function lanOfferEnd() {
+  const o = lanOffer;
+  if (!o) return;
+  lanOffer = null; clearTimeout(o.timer); busy = false;
+  lanTempOff();
+}
+ipcMain.handle('ark:lanOffer', wrap(async (e, id) => {
+  if (lanOffer) lanOfferEnd();
+  const peer = peerOf(id);
+  if (!peer) throw lanErr('NOT_PAIRED', '还没有和这台电脑配对。');
+  const name = peerLabel(peer);
+  if (!peer.host || !peer.port) throw lanErr('NO_ADDR', `找不到「${name}」的地址。请确认它开着会话方舟、打开了「允许其他电脑来同步」，然后点「搜索」。`);
+  if (busy) throw lanErr('BUSY', '上一个任务还没做完，请稍等。');
+  busy = true; lanOffering = true;
+  try {
+    const l = lanInstance();
+    const send = lanProgress(e);
+    send({ phase: 'connect', peer: name });
+    const hello = await l.call(peer, 'hello', {}, 10000);
+    if (!(Number(hello && hello.v) >= 3)) {
+      throw lanErr('OLD_VERSION', `「${name}」上的会话方舟是旧版本，还不能从这台发过去。可以到「${name}」上点「从「${lanName()}」同步过来」，或者先把它更新到最新版。`);
+    }
+    if (hello && (hello.kind === 'laptop' || hello.kind === 'desktop') && peer.kind !== hello.kind) { peer.kind = hello.kind; savePrefs(); }
+    if (!l.running) { await lanStart(); lanTempOn = true; } // 对方要回过头来这台拿：这台得能被连上
+    send({ phase: 'offer', peer: name });
+    const pack = await lanPack();
+    lanOffer = { peerId: String(id), pack, timer: setTimeout(lanOfferEnd, 30 * 60 * 1000) };
+    const files = pack.list.files || {};
+    const size = part => (files[part] || []).reduce((n, f) => n + (f[1] || 0), 0);
+    return {
+      id, to: name, from: lanName(), v: LAN_API, kind: peer.kind || '', lastApps: peer.lastPush || null,
+      catalog: pack.list.catalog && typeof pack.list.catalog === 'object' ? pack.list.catalog : null,
+      apps: { claude: { files: (files.claude || []).length, bytes: size('claude') }, codex: { files: (files.codex || []).length, bytes: size('codex') } },
+    };
+  } catch (err) {
+    lanOffering = false;
+    if (!lanOffer) { busy = false; lanTempOff(); }
+    throw err;
+  } finally { lanOffering = false; }
+}));
+ipcMain.handle('ark:lanOfferCancel', wrap(async () => { lanOfferEnd(); return true; }));
+ipcMain.handle('ark:lanPush', wrap(async (e, rawSel) => {
+  const o = lanOffer;
+  if (!o) throw lanErr('NO_SESSION', '这次发送已经结束了（太久没开始）。请重新点「发到…」。');
+  try {
+    const peer = peerOf(o.peerId);
+    if (!peer) throw lanErr('NOT_PAIRED', '还没有和这台电脑配对。');
+    const sel = lanSel(rawSel);
+    if (sel.claude === 'none' && sel.codex === 'none') throw lanErr('NOTHING', '没有选要发的内容。');
+    peer.lastPush = { claude: sel.claude !== 'none', codex: sel.codex !== 'none' }; savePrefs();
+    clearTimeout(o.timer); o.timer = setTimeout(lanOfferEnd, 10 * 60 * 1000); // 对方 10 分钟内没来拿就算了
+    o.invited = true;
+    // 请对方来拿：对方拿完、合进它的备份库以后才回话（东西多的话要好一会儿）
+    let r;
+    try { r = await lanInstance().call(peer, 'invite', { sel, port: lanInstance().port }, 12 * 3600 * 1000); }
+    catch (err) {
+      // 对方已经来拿了、之后连接断了：对方可能照样收完了，不能说「没发完」
+      if (o.taken && ['CUT', 'TIMEOUT', 'CONNECT'].includes(err.code)) {
+        throw lanErr('UNSURE', `和「${peerLabel(peer)}」的连接断了，不知道它收完没有（它可能还在合并）。请到「${peerLabel(peer)}」上看一眼：那边会提示「传输完成」或者「没有收完」。没收完的话，再发一次就行。`);
+      }
+      throw err;
+    }
+    return { ...r, to: peerLabel(peer), sel: { claude: selKind(sel.claude), codex: selKind(sel.codex) } };
+  } finally {
+    if (lanOffer === o) lanOfferEnd(); // 对方没来拿（出错了）：放开
+    lanTempOff();
+  }
+}));
+/** 对方点了「发到这台」：这台去对方那里拿它挑好的内容，合进这台的备份库（不动这台的 Claude、Codex）。 */
+async function lanReceive(who, req) {
+  if (busy || lanSess || lanOffer) throw lanErr('BUSY', `「${lanName()}」正在做别的任务（备份、恢复或同步），请等它做完再发。`);
+  const p = peerOf(who.id);
+  if (!p) throw lanErr('NOT_PAIRED', '还没有和这台电脑配对。');
+  const addr = req.host && req.port ? { host: req.host, port: req.port } : null;
+  const sel = lanSel(req.sel);
+  if (sel.claude === 'none' && sel.codex === 'none') throw lanErr('NOTHING', '没有选要发的内容。');
+  const send = lanProgress(null);
+  return exclusive(async () => {
+    lanSend('ark:lan', { type: 'incoming', peer: who, sel: { claude: selKind(sel.claude), codex: selKind(sel.codex) } });
+    try {
+      await lanConnect(who.id, send, { addr, pushed: true });
+      const r = await lanFetch(sel, send, lanAllSender);
+      lanSend('ark:lan', { type: 'received', ok: true, peer: who, result: r });
+      return {
+        ok: true, to: lanName(), downloaded: r.downloaded, bytes: r.bytes, cloned: r.cloned,
+        codex: r.codex ? { added: r.codex.added || 0, updated: r.codex.updated || 0 } : null,
+        claude: r.claude ? { files: r.claude.files || 0 } : null,
+      };
+    } catch (e) {
+      lanSend('ark:lan', { type: 'received', ok: false, peer: who, message: e.message });
+      throw e;
+    }
+  })();
+}
 
 // 备份库不能放在这些地方：Claude、Codex 自己的数据文件夹（或它们里面、或包含它们），本 App 的设置文件夹，用户主目录、磁盘根目录
 function badDataDir(dir) {
@@ -562,6 +699,10 @@ function createWindow() {
   // 界面里的链接一律不在 App 里打开
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', ev => ev.preventDefault());
+  // 界面重新加载、崩了：正在挑要发什么的「发到对方」没人管了，放开（对方已经来拿的不受影响）
+  const dropOffer = () => { if (lanOffer && !lanOffer.invited) lanOfferEnd(); };
+  win.webContents.on('did-start-loading', dropOffer);
+  win.webContents.on('render-process-gone', dropOffer);
   // 正在写文件时点了关闭：先问一下
   win.on('close', ev => {
     if (quitting || !(busy || exporting)) return;

@@ -23,6 +23,8 @@ const pake = require('./pake');
 const DISC_PORT = 47816;
 // 2：配对改用 4 位数字 + SPAKE2；能挑着传（select、keep）；回应按块切开发（1 版的清单太大时会报「数据块太大」）
 const PROTO = 2;
+// 能做的事（hello 里告诉对方，配对方式不变，所以和 2 版的照样能配对、能互相拿）：3 = 能「发到对方」（invite：请对方来这台拿）
+const API = 3;
 const CHUNK = 1 << 20;
 const API_FRAME_MAX = 64 << 20; // 收 /api 回应时一块最多多大（1 版的对方会把整个清单放进一块）
 const PAIR_TTL = 10 * 60 * 1000;
@@ -133,6 +135,7 @@ class Lan {
    *   select(peer, sel)   对方挑好了要哪些（2 版起）：返回只含这些的清单 {files, keep}
    *   fileOf(part, rel)   清单里某个文件在本机的位置（不在清单里就返回 null）
    *   finish(peer)        对方拿完了（或放弃了）
+   *   invite(peer, {sel, host, port})  对方请这台去它那里拿它挑好的内容（3 版起）：拿完、合进备份库以后返回结果
    *   onEvent(ev)         告诉界面发生了什么（有电脑来配对、来同步等）
    */
   constructor(opts) {
@@ -147,12 +150,19 @@ class Lan {
 
   async start(port = 0) {
     if (this.server) return this.port;
-    this.server = http.createServer((req, res) => this.handle(req, res).catch(e => {
+    if (this.starting) return this.starting; // 两处同时要打开：等同一次
+    this.starting = this.open(port);
+    try { return await this.starting; } finally { this.starting = null; }
+  }
+  async open(port) {
+    const server = http.createServer((req, res) => this.handle(req, res).catch(e => {
       if (!res.headersSent) { res.writeHead(e.code === 'AUTH' ? 403 : 400, { 'content-type': 'application/json' }); }
       try { res.end(JSON.stringify({ error: { code: e.code || 'ERROR', message: e.message } })); } catch { /* 连接已断 */ }
     }));
-    this.server.requestTimeout = 0;
-    await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(port, this.o.bindHost || '0.0.0.0', resolve); });
+    server.requestTimeout = 0;
+    // 先监听成功再算「开着」：端口被占用之类失败时，下次还能重新打开
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, this.o.bindHost || '0.0.0.0', resolve); });
+    this.server = server;
     this.port = this.server.address().port;
     // 发现：别的电脑广播「谁在？」，回一句「我在，端口是多少」
     this.udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
@@ -163,7 +173,8 @@ class Lan {
       this.udp.send(reply, r.port, r.address);
     });
     this.udp.on('error', () => { /* 端口被占用之类：发现不了，但手动输入地址还能用 */ });
-    await new Promise(resolve => { try { this.udp.bind(this.o.discPort || DISC_PORT, this.o.bindHost, resolve); } catch { resolve(); } });
+    const udp = this.udp; // 绑不上（端口被别的程序独占）也要往下走，不能一直等
+    await new Promise(resolve => { udp.once('error', () => resolve()); try { udp.bind(this.o.discPort || DISC_PORT, this.o.bindHost, resolve); } catch { resolve(); } });
     return this.port;
   }
   async stop() {
@@ -200,7 +211,8 @@ class Lan {
     if (url !== '/api' && url !== '/file') throw new LanError('不支持', 'BAD_REQ');
     // 已配对的电脑：先认人
     const from = String(req.headers['x-ark-from'] || '');
-    const peer = (this.o.peers() || {})[from];
+    const ps = this.o.peers() || {};
+    const peer = Object.prototype.hasOwnProperty.call(ps, from) ? ps[from] : null;
     if (!peer) throw new LanError('这台电脑还没有和你配对。', 'AUTH');
     const time = Number(req.headers['x-ark-time']), nonce = String(req.headers['x-ark-nonce'] || '');
     if (!/^[0-9a-f]{32}$/.test(nonce) || !Number.isFinite(time) || Math.abs(Date.now() - time) > CLOCK_SKEW) {
@@ -214,13 +226,13 @@ class Lan {
     let msg;
     try { msg = JSON.parse(String(unseal(kReq, await body(req, 16 << 20), `${url}|${time}|${from}`))); }
     catch { throw new LanError('认不出这台电脑（可能要重新配对）。', 'AUTH'); }
-    const who = { id: from, name: peer.name };
+    const who = { id: from, name: peer.note || peer.name }; // 用户给它起过备注就显示备注
     if (url === '/api') {
       let out;
-      if (msg.op === 'hello') out = { id: this.o.id, name: this.o.name, v: PROTO, app: this.o.version || '', kind: this.o.kind || '' };
+      if (msg.op === 'hello') out = { id: this.o.id, name: this.o.name, v: API, app: this.o.version || '', kind: this.o.kind || '' };
       else if (msg.op === 'prepare') {
         if (this.o.onEvent) this.o.onEvent({ type: 'serving', peer: who });
-        const list = await this.o.prepare(who);
+        const list = await this.o.prepare(who, { pushed: msg.pushed === true }); // pushed：对方是被这台请来拿的（发到对方）
         this.serving = { peer: who, at: Date.now() };
         out = list;
       } else if (msg.op === 'keep') {
@@ -233,6 +245,15 @@ class Lan {
         this.serving.at = Date.now();
         out = await this.o.select(who, msg.sel && typeof msg.sel === 'object' ? msg.sel : {});
         if (this.serving) this.serving.at = Date.now();
+      } else if (msg.op === 'invite') {
+        // 对方点了「发到这台」：这台自己去对方那里拿（对方已经挑好了要发哪些）。对方现在的地址就是它连过来用的地址
+        if (!this.o.invite) throw new LanError('不支持', 'BAD_REQ');
+        const port = Number(msg.port);
+        out = await this.o.invite(who, {
+          sel: msg.sel && typeof msg.sel === 'object' ? msg.sel : {},
+          host: String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''),
+          port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 0,
+        });
       } else if (msg.op === 'finish') {
         // 「发送完成 / 对方取消了」由 finish 告诉界面（只说一次）
         if (this.serving && this.serving.peer.id === from) { this.serving = null; await this.o.finish(who, !!msg.ok); }
@@ -430,4 +451,65 @@ function request(host, port, url, payload, headers, timeout, stream = false) {
   });
 }
 
-module.exports = { Lan, LanError, addresses, safeRel, normCode, newCode, DISC_PORT, PROTO, _test: { seal, unseal, frame, frames, readFrames, CHUNK, skipAddr } };
+/** 用户给已配对电脑起的备注：去掉控制字符和看不见的方向字符，连续空白并成一个，最多 24 个字。 */
+function peerNote(v) {
+  const s = String(v == null ? '' : v)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/\s+/g, ' ').trim();
+  return Array.from(s).slice(0, 24).join('');
+}
+
+/**
+ * 对方发来的文件清单 → 这台要做的事（收文件的一方用）。对方说什么都不能让这台往临时文件夹外面写：
+ * - 路径只能是普通的相对路径（safeRel），同一个路径只要第一个；
+ * - 链接（对方那里就是链接的东西）只收 Codex 那几个文件夹（codexDirs）里面的；Claude 部分合并时本来就不要链接；
+ *   下面还有别的文件的链接不要（不往链接里写东西）；
+ * - 先放文件、最后才建链接；放的时候还会确认真实位置在临时文件夹里（见 stageJobs）。
+ * files：{codex: [[rel, size, mtime, link?]…], claude: […]}；codex 的 rel 相对备份库的 Codex/，claude 的相对备份库。
+ */
+function planJobs(files, { staging, dataDir, codexDirs = [] }) {
+  const all = [];
+  for (const [part, flist] of Object.entries(files || {})) {
+    if (part !== 'codex' && part !== 'claude') continue;
+    const seen = new Set();
+    for (const f of Array.isArray(flist) ? flist : []) {
+      const [rel, size, mtime, link] = Array.isArray(f) ? f : [];
+      if (!safeRel(rel)) throw new LanError('对方发来的文件路径不对：' + rel, 'BAD_REPLY');
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      const base = part === 'codex' ? path.join(dataDir, 'Codex') : dataDir;
+      const sbase = part === 'codex' ? path.join(staging, 'Codex') : staging;
+      all.push({ part, rel, size: Number(size) || 0, mtime: Number(mtime) || 0, link: link == null ? null : link, base,
+        local: path.join(base, ...rel.split('/')), stage: path.join(sbase, ...rel.split('/')) });
+    }
+  }
+  const parents = new Set(); // 有文件放在它下面的路径
+  for (const j of all) { const segs = j.rel.split('/'); for (let i = 1; i < segs.length; i++) parents.add(`${j.part}:${segs.slice(0, i).join('/')}`); }
+  const okLink = j => {
+    if (j.part !== 'codex' || typeof j.link !== 'string' || !j.link || j.link.length > 4096 || j.link.includes('\0')) return false;
+    const segs = j.rel.split('/'); // codex/<Codex 的文件夹>/…/名字
+    if (segs.length < 3 || segs[0] !== 'codex' || !codexDirs.includes(segs[1])) return false;
+    return !parents.has(`${j.part}:${j.rel}`);
+  };
+  return [...all.filter(j => j.link == null), ...all.filter(j => j.link != null && okLink(j))];
+}
+
+/**
+ * 按 planJobs 的结果把东西放进临时文件夹 staging：每个文件写之前先确认它所在的真实位置在 staging 里面。
+ * put(j)：把文件 j 写到 j.stage（下载，或者从本机备份库克隆）。写完沿用对方的修改时间（合并时按它判断新旧）。
+ */
+async function stageJobs(jobs, staging, put) {
+  fs.mkdirSync(staging, { recursive: true });
+  const real = fs.realpathSync(staging);
+  for (const j of jobs) {
+    if (!String(j.stage).startsWith(staging + path.sep)) throw new LanError('对方发来的文件路径不对：' + j.rel, 'BAD_REPLY');
+    fs.mkdirSync(path.dirname(j.stage), { recursive: true });
+    const d = fs.realpathSync(path.dirname(j.stage));
+    if (!(d === real || d.startsWith(real + path.sep))) throw new LanError('对方发来的文件路径不对：' + j.rel, 'BAD_REPLY');
+    if (j.link != null) { fs.symlinkSync(j.link, j.stage); continue; }
+    await put(j);
+    const t = new Date(j.mtime); fs.utimesSync(j.stage, t, t);
+  }
+}
+
+module.exports = { Lan, LanError, addresses, safeRel, normCode, newCode, peerNote, planJobs, stageJobs, DISC_PORT, PROTO, API, _test: { seal, unseal, frame, frames, readFrames, CHUNK, skipAddr } };

@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
-const { Lan, normCode, safeRel } = require('../src/lan');
+const { Lan, normCode, safeRel, planJobs, stageJobs } = require('../src/lan');
 
 const DISC = 47000 + Math.floor(Math.random() * 900);
 
@@ -178,6 +178,57 @@ test('清单超过 1MB 也能拿到（分成好几块发）；挑选、「还在
   } finally { await A.l.stop(); await B.l.stop(); }
 });
 
+test('已配对电脑的备注：只留看得见的字、最多 24 个字；对方来拿备份时，这边显示备注', async () => {
+  const { peerNote } = require('../src/lan');
+  assert.equal(peerNote(null), '');
+  assert.equal(peerNote('  书房的\n Mac\t mini \u202e '), '书房的 Mac mini');
+  assert.equal(peerNote('\u0000\u200b\ufeff'), '');
+  assert.equal(peerNote('一二三四五六七八九十'.repeat(3)), '一二三四五六七八九十'.repeat(2) + '一二三四');
+  assert.equal(peerNote('😀'.repeat(30)), '😀'.repeat(24), '表情不会被切成半个');
+  let who = null;
+  const A = make('笔记本', { prepare: async w => { who = w; return { files: { codex: [] } }; } });
+  const B = make('mini');
+  try {
+    const peer = await paired(A, B);
+    await B.l.call(peer, 'prepare');
+    assert.equal(who.name, 'mini', '没起备注：用它自己的名字');
+    A.peers[B.l.o.id].note = '书房的 mini';
+    await B.l.call(peer, 'prepare');
+    assert.equal(who.name, '书房的 mini');
+    assert.ok(A.events.some(e => e.type === 'serving' && e.peer.name === '书房的 mini'), '界面收到的事件里也是备注');
+    assert.equal(A.peers[B.l.o.id].name, 'mini', '它自己的名字还留着');
+  } finally { await A.l.stop(); await B.l.stop(); }
+});
+
+test('发到对方（3 版）：请对方来拿；对方知道是谁、挑了什么、从哪个地址来；对方出错原样告诉这边；旧版本明确拒绝', async () => {
+  let got = null;
+  const B = make('mini', { invite: async (who, req) => { got = { who, req }; return { ok: true, downloaded: 3 }; } });
+  const A = make('笔记本');
+  const C = make('旧电脑'); // 没有 invite：像 1.4 版
+  try {
+    await paired(A, B); // B 输入 A 的配对码：A 这边记下了 B，但不知道 B 的地址
+    await B.l.start();
+    const toB = { ...A.peers[B.l.o.id], host: '127.0.0.1', port: B.l.port };
+    const hello = await A.l.call(toB, 'hello');
+    assert.ok(hello.v >= 3, '对方能收「发到这台」');
+    const sel = { claude: 'all', codex: { projects: ['p:x'], threads: ['t1'], global: false } };
+    const r = await A.l.call(toB, 'invite', { sel, port: A.l.port });
+    assert.deepEqual(r, { ok: true, downloaded: 3 }, '对方拿完才回话');
+    assert.equal(got.who.id, A.l.o.id);
+    assert.equal(got.who.name, '笔记本');
+    assert.deepEqual(got.req.sel, sel);
+    assert.equal(got.req.host, '127.0.0.1', '对方回过头来拿时用的地址：就是这边连过去的地址');
+    assert.equal(got.req.port, A.l.port);
+    await A.l.call(toB, 'invite', { sel: 'all', port: 'x' });
+    assert.deepEqual(got.req.sel, {}, '挑选不是对象：当作空的');
+    assert.equal(got.req.port, 0, '端口不对：当作没有');
+    B.l.o.invite = async () => { const e = new Error('「mini」正在做别的任务，请等它做完再发。'); e.code = 'BUSY'; throw e; };
+    await assert.rejects(() => A.l.call(toB, 'invite', { sel, port: A.l.port }), /正在做别的任务/);
+    const toC = await paired(C, A);
+    await assert.rejects(() => A.l.call(toC, 'invite', { sel, port: A.l.port }), /不支持/);
+  } finally { await A.l.stop(); await B.l.stop(); await C.l.stop(); }
+});
+
 test('旧版本（8 位配对码）的电脑来配对：明确告诉它两边都要更新', async () => {
   const A = make('笔记本');
   try {
@@ -214,4 +265,76 @@ test('配对用的 SPAKE2：同一个配对码两边算出同一把钥匙；配�
   assert.equal(ka.cA, kb.cA);
   assert.equal(ka.cB, kb.cB);
   assert.notEqual(ka.cA, ka.cB);
+});
+
+test('收文件：对方清单里的链接、重复的、不对的路径，都写不到临时文件夹外面', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-lan-jobs-'));
+  try {
+    const outside = path.join(root, '别处'); fs.mkdirSync(outside);
+    const data = path.join(root, '备份库'); fs.mkdirSync(data);
+    const staging = path.join(data, '.局域网接收-1.codexbak-part');
+    const t = Date.now();
+    const files = {
+      claude: [
+        ['projects/x', 0, t, outside], // 链接：Claude 部分不要
+        ['projects/x/偷写.txt', 5, t], // 放在那个「链接」下面的文件：只会写进临时文件夹
+        ['projects/p/a.jsonl', 5, t],
+        ['projects/p/a.jsonl', 9, t], // 重复的：只要第一个
+      ],
+      codex: [
+        ['codex/skills/a', 0, t, outside], // 下面还有文件的链接：不要
+        ['codex/skills/a/偷写.md', 5, t],
+        ['codex/sqlite', 0, t, outside], // 不在 Codex 的那几个文件夹里：不要
+        ['codex/skills', 0, t, outside], // Codex 的文件夹本身：不要
+        ['codex/skills/linked', 0, t, '/Users/nobody/某个项目/skill'], // 正常的链接：最后才建
+        ['codex/skills/bad', 0, t, 123], // 链接写得不对：不要
+        ['manifest.json', 5, t],
+      ],
+    };
+    const jobs = planJobs(files, { staging, dataDir: data, codexDirs: ['sessions', 'skills'] });
+    assert.deepEqual(jobs.map(j => `${j.part}:${j.rel}${j.link ? ' →' : ''}`),
+      ['claude:projects/x/偷写.txt', 'claude:projects/p/a.jsonl', 'codex:codex/skills/a/偷写.md', 'codex:manifest.json', 'codex:codex/skills/linked →']);
+    assert.equal(jobs.find(j => j.rel === 'projects/p/a.jsonl').size, 5, '重复的只要第一个');
+    await stageJobs(jobs, staging, async j => fs.writeFileSync(j.stage, 'hello'));
+    assert.deepEqual(fs.readdirSync(outside), [], '临时文件夹外面一个字都没写');
+    assert.equal(fs.readFileSync(path.join(staging, 'projects', 'x', '偷写.txt'), 'utf8'), 'hello');
+    assert.ok(fs.lstatSync(path.join(staging, 'projects', 'x')).isDirectory());
+    assert.ok(fs.lstatSync(path.join(staging, 'Codex', 'codex', 'skills', 'linked')).isSymbolicLink());
+    for (const bad of ['../x', '/etc/passwd', 'a/../../x', 'a\\b', '', 'a//b']) {
+      assert.throws(() => planJobs({ claude: [[bad, 1, t]] }, { staging, dataDir: data }), e => e.code === 'BAD_REPLY', `不对的路径整个不收：${bad}`);
+    }
+    // 大小写不同的同一个文件夹（Mac 默认不分大小写）：先建了链接 B，再往 b 下面放东西 → 不会写到外面去
+    const st2 = path.join(data, '.局域网接收-2.codexbak-part');
+    const j2 = planJobs({ codex: [['codex/skills/B', 0, t, outside], ['codex/skills/b/c', 0, t, '/x']] }, { staging: st2, dataDir: data, codexDirs: ['skills'] });
+    await stageJobs(j2, st2, async () => {}).catch(e => assert.equal(e.code, 'BAD_REPLY'));
+    assert.deepEqual(fs.readdirSync(outside), [], '临时文件夹外面还是什么都没有');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('监听：端口被占了打不开，之后还能再开；两处同时打开只开一个', async () => {
+  const blocker = http.createServer(() => {});
+  await new Promise(r => blocker.listen(0, '127.0.0.1', r));
+  const A = make('笔记本', { bindHost: '127.0.0.1' });
+  try {
+    await assert.rejects(() => A.l.start(blocker.address().port));
+    assert.equal(A.l.running, false, '没打开就不算开着');
+    const [p1, p2] = await Promise.all([A.l.start(), A.l.start()]);
+    assert.ok(A.l.running && p1 > 0 && p1 === p2, '同时打开两次：同一个');
+  } finally { await A.l.stop(); await new Promise(r => blocker.close(r)); }
+});
+
+test('对方来拿时说明是不是被请来的（发到对方）；没配对过的、名字是 __proto__ 的都认不出', async () => {
+  const seen = [];
+  const A = make('笔记本', { prepare: async (who, info) => { seen.push(info); return { files: { codex: [] } }; } });
+  const B = make('mini');
+  const X = make('坏人', { id: '__proto__' });
+  try {
+    const toA = await paired(A, B);
+    await B.l.call(toA, 'prepare', { pushed: true });
+    await B.l.call(toA, 'prepare', {});
+    await B.l.call(toA, 'prepare', { pushed: 'yes' });
+    assert.deepEqual(seen, [{ pushed: true }, { pushed: false }, { pushed: false }]);
+    const fake = { host: '127.0.0.1', port: A.l.port, key: crypto.randomBytes(32).toString('base64') };
+    await assert.rejects(() => X.l.call(fake, 'hello'), e => e.code === 'AUTH' && /还没有和你配对/.test(e.message));
+  } finally { await A.l.stop(); await B.l.stop(); }
 });

@@ -1,7 +1,7 @@
 {
   "name": "session-ark",
   "productName": "会话方舟",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Claude、Codex 会话备份与多台电脑同步（含局域网），ChatGPT、Claude 分享链接导出，数字资产顾问（用你自己的大模型 API 读备份给建议）",
   "main": "src/main.js",
   "private": true,

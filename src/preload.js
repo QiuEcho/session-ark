@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('ark', {
   codexBackup: () => ipcRenderer.invoke('ark:codexBackup'),
   codexPlan: () => ipcRenderer.invoke('ark:codexPlan'),
   codexRestore: () => ipcRenderer.invoke('ark:codexRestore'),
+  codexVanish: (answer, upTo) => ipcRenderer.invoke('ark:codexVanish', answer, upTo),
   codexUndo: run => ipcRenderer.invoke('ark:codexUndo', run),
   codexRunning: () => ipcRenderer.invoke('ark:codexRunning'),
   webExport: (link, format) => ipcRenderer.invoke('ark:webExport', link, format),
@@ -41,11 +42,16 @@ contextBridge.exposeInMainWorld('ark', {
   lanPairCancel: () => ipcRenderer.invoke('ark:lanPairCancel'),
   lanDiscover: () => ipcRenderer.invoke('ark:lanDiscover'),
   lanPair: (host, port, code) => ipcRenderer.invoke('ark:lanPair', host, port, code),
+  lanRename: (id, note) => ipcRenderer.invoke('ark:lanRename', id, note),
   lanUnpair: id => ipcRenderer.invoke('ark:lanUnpair', id),
   // 局域网同步：先连上对方拿到目录（lanPrepare），挑好以后传（lanPull），或者放弃（lanCancel）
   lanPrepare: id => ipcRenderer.invoke('ark:lanPrepare', id),
   lanPull: sel => ipcRenderer.invoke('ark:lanPull', sel),
   lanCancel: () => ipcRenderer.invoke('ark:lanCancel'),
+  // 发到对方：这台先备份、给出目录（lanOffer），挑好以后请对方来拿（lanPush），或者放弃（lanOfferCancel）
+  lanOffer: id => ipcRenderer.invoke('ark:lanOffer', id),
+  lanPush: sel => ipcRenderer.invoke('ark:lanPush', sel),
+  lanOfferCancel: () => ipcRenderer.invoke('ark:lanOfferCancel'),
   onLan: f => { lanListeners.add(f); return () => lanListeners.delete(f); },
   // 数字资产顾问（只读备份库；API Key 只进不出，界面拿不到 Key 本身）
   advisorState: () => ipcRenderer.invoke('ark:advisorState'),

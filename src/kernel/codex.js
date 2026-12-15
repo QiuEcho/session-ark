@@ -102,6 +102,30 @@ function sameEntry(a, b) {
 }
 const isPlain = p => { const s = lstat(p); return !!s && s.isFile(); };
 
+/**
+ * 从 root 往下到 dst 所在的文件夹，中间第一级是链接（或者不是文件夹）的那一级（相对 root，用 / 分隔）；都正常返回 null，
+ * dst 不在 root 里面返回 '..'。不顺着这种链接往里写（也不从里面挪东西）：链接可能指到 root 外面，
+ * 比如别的电脑上是链接、这台是普通文件夹的 skills/某个技能，或者局域网另一台发来的链接。root 本身是链接没关系。
+ * allowTop：最上面一级是链接可以（用户自己把整个 sessions、skills 挪到别处，再用链接接回 ~/.codex）。
+ */
+function linkAt(root, dst, allowTop = false) {
+  const rel = path.relative(root, path.dirname(dst));
+  if (rel === '') return null;
+  if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return '..';
+  const segs = rel.split(path.sep);
+  let cur = root;
+  for (let i = 0; i < segs.length; i++) {
+    cur = path.join(cur, segs[i]);
+    const st = lstat(cur);
+    if (!st) return null; // 还不存在：会新建成普通文件夹
+    if (st.isDirectory()) continue;
+    if (i === 0 && allowTop && st.isSymbolicLink() && F.isDir(cur)) continue;
+    return segs.slice(0, i + 1).join('/');
+  }
+  return null;
+}
+const linkInPath = (root, dst) => linkAt(root, dst) !== null;
+
 /** 复制一个文件或链接：先写成临时文件，写完再改名，中途出错不留半截。 */
 function copyEntry(src, dst) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -230,16 +254,29 @@ function unionIndex(bText, oText, update) {
  *   keepOld(rel, lossless)  base 里的 rel 要被换掉前调用：留一份旧的（备份库挪进旧版本，本机挪到还原前）
  *   placed(rel)             往 base 放进了 rel
  *   localConfig             true：config.toml 只在 base 没有时才放（本机的设置不动）
+ *   vault                   true：base 是备份库（不顺着链接写，遇到链接挡路就把链接挪进旧版本）；否则 base 是本机 ~/.codex
  */
 function mergeFiles(base, other, ctx) {
   const { dec, owners, stats } = ctx;
   const put = (rel, how) => {
     const o = path.join(other, rel), b = path.join(base, rel);
+    // 所在文件夹是链接：可能指到外面，不顺着它往里写
+    const lk = linkAt(base, b, !ctx.vault);
+    if (lk === '..') { stats.skipped.push(rel); return; }
+    if (lk) {
+      // 备份库里这一级是链接（或文件）、另一边是普通文件夹：链接挪进旧版本，换成文件夹（备份库里不留指到外面的路）。
+      // 本机（同步到这台）的链接是用户自己的，不动，这些文件跳过
+      const ol = lstat(path.join(other, lk));
+      if (!(ctx.vault && ol && ol.isDirectory() && !ol.isSymbolicLink())) { stats.skipped.push(rel); return; }
+      try { ctx.keepOld(lk, false); } catch (e) { stats.failed.push(`${rel}：${e && e.message || e}`); return; }
+    }
     try {
       const ob = lstat(b);
       if (ob) {
         if (how === 'missing' || sameContent(o, b)) return;
         if (how === 'newer' && !((lstat(o).mtimeMs || 0) > (ob.mtimeMs || 0))) return;
+        // 本机这里是普通文件夹、另一边是链接：不拿别处的链接换掉这台的文件夹
+        if (!ctx.vault && ob.isDirectory()) { stats.skipped.push(rel); return; }
         ctx.keepOld(rel, isPlain(b) && isPlain(o) && F.isPrefix(b, o));
       }
       copyEntry(o, b);
@@ -369,6 +406,71 @@ function mergeDeleted(a, b) {
   return out;
 }
 
+// ---------- 一下少了很多条（1.5.0 起） ----------
+// 备份时发现这台比上次一下少了很多条：多半是数据没了（重装系统后先开了 ChatGPT、时间机器恢复了旧数据、挪走了 ~/.codex），
+// 不一定是用户删的。这时先记成「等用户确认」（manifest.vanished[这台电脑的编号]，格式和删除记录一样），不记成删除：
+// - 不跟着局域网传给别的电脑（absorb 不拿对方的 vanished），别的电脑照常同步；
+// - 这台同步时先不加回来（和以前一样），等用户回答：「数据没了」→ 去掉这些记录，同步时加回来；「是我自己删的」→ 照删除算。
+// 平时在 ChatGPT 里删一两条，照样直接记成删除，不问。
+const VANISH_MANY = 10, VANISH_SOME = 3;
+/** 左侧能看到的会话少了 gone 条（上次有 before 条，现在剩 after 条）：要不要先问用户。 */
+function bulkVanish(gone, before, after) {
+  return gone >= VANISH_MANY || (gone >= VANISH_SOME && gone * 2 >= before) || (gone > 0 && after === 0);
+}
+/** 这台电脑等用户确认的那些：{ 会话 ID → 记录 }，没有就是 null。 */
+const pendingOf = (man, id) => ((man && man.vanished) || {})[id] || null;
+/** 等用户确认、之后也没人在别处接着聊过的会话 ID：这台同步时先不加回来。 */
+function heldVanished(man, clock, meId) {
+  return staleDeleted({ deleted: pendingOf(man, meId) || {} }, clock);
+}
+/** 备份库（或任何 codex 文件夹）里会话表的会话。 */
+function threadsIn(root) {
+  const rel = dbItems(root).find(r => family(r) === 'state.sqlite');
+  return rel ? threads(path.join(root, rel)) : null;
+}
+/** 用户看得到的会话：左侧列着的，或者归档了的（子任务、还没说过话的空会话不算）。 */
+const worthAsking = t => !t.sub && (t.visible || !!t.archived);
+/** 备份库里归档了的会话，这台没有、同步时会放回来的（删了没人再动过的、等用户确认的不算）。 */
+const archivedMissing = (t, id, local, stale, held) => !!t && !t.visible && !!t.archived && !t.sub && !local.has(id) && !stale.has(id) && !held.has(id);
+/** 这台电脑等用户确认的会话里，备份库里有、同步时会被先留着不加回来的那些（给界面列出来；子任务不列，归档的标出来）。 */
+function heldList(man, meId, ths, local, stale) {
+  const pend = pendingOf(man, meId);
+  if (!pend || !ths) return [];
+  const out = [];
+  for (const [id, d] of Object.entries(pend)) {
+    const t = ths.get(id);
+    if (!t || !worthAsking(t) || (local && local.has(id)) || (stale && stale.has(id)) || t.ms > deletedAt(d)) continue;
+    out.push({ title: t.title, ms: t.ms, archived: !t.visible && t.archived });
+  }
+  return out.sort((a, b) => b.ms - a.ms);
+}
+const times = pend => (pend ? Object.values(pend).map(d => String((d && d.time) || '')).filter(Boolean).sort() : []);
+const firstTime = pend => times(pend)[0] || null;
+/** 最晚的那批是什么时候记下的：用户回答时带回来，只回答当时看到的那些（之后新记下的下次再问）。 */
+const lastTime = pend => times(pend).slice(-1)[0] || null;
+
+/**
+ * 用户回答「这台一下少了的那些会话」：'lost' = 数据没了（不当成删除，同步时加回来）；'mine' = 是我自己删的（照删除算）。
+ * 只改备份库里的 manifest.json，不碰 ~/.codex，也不删任何文件。
+ */
+function answerVanished(o, answer, upTo = null) {
+  o = resolve(o);
+  if (answer !== 'lost' && answer !== 'mine') throw new CodexError('内部错误：不认识的回答。', 'BAD_ANSWER');
+  if (exists(path.join(o.vault, '.备份中'))) throw new CodexError('备份还没做完，请稍后再回答。', 'INCOMPLETE');
+  const man = loadManifest(o.vault);
+  const me = machine(o);
+  const pend = pendingOf(man, me.id);
+  if (!pend) return { answer, count: 0 };
+  // 只回答用户当时看到的那些：之后（比如另一台来拿时自动备份）新记下的，留着下次再问
+  const mine = Object.fromEntries(Object.entries(pend).filter(([, d]) => !upTo || String((d && d.time) || '') <= String(upTo)));
+  if (answer === 'mine') man.deleted = mergeDeleted(man.deleted, mine);
+  for (const id of Object.keys(mine)) delete pend[id];
+  if (!Object.keys(pend).length) delete man.vanished[me.id];
+  if (!Object.keys(man.vanished).length) delete man.vanished;
+  saveManifest(o.vault, man);
+  return { answer, count: Object.keys(mine).length };
+}
+
 // ---------- 数据库 ----------
 
 /** 要带走的数据库（相对路径）：会话列表、聊天正文、记忆等；日志库不要。 */
@@ -451,16 +553,17 @@ function threads(p) {
       const label = labels.length ? `coalesce(${labels.join(', ')}, '')` : "''";
       const visible = [has('preview') ? "preview <> ''" : '', has('archived') ? 'archived = 0' : '',
         has('source') ? "substr(source, 1, 1) <> '{'" : ''].filter(Boolean).join(' and ') || '1';
+      const sub = has('source') ? "substr(source, 1, 1) = '{'" : '0'; // 子任务（另开的小会话）
       const opt = (c, as) => (has(c) ? `${c} as ${as}` : `null as ${as}`);
       const created = has('created_at_ms') ? 'coalesce(created_at_ms, created_at * 1000)' : has('created_at') ? 'created_at * 1000' : 'null';
-      const q = `select id, ${upd} as ms, ${label} as label, (${visible}) as vis, ${created} as created,
+      const q = `select id, ${upd} as ms, ${label} as label, (${visible}) as vis, (${sub}) as sub, ${created} as created,
         ${opt('cwd', 'cwd')}, ${opt('model', 'model')}, ${opt('is_pinned', 'pinned')}, ${opt('archived', 'archived')},
         ${opt('tokens_used', 'tokens')} from threads`;
       const out = new Map();
       for (const r of db.prepare(q).all()) {
         out.set(r.id, {
           ms: Number(r.ms) || 0, title: String(r.label || '').split(/\s+/).filter(Boolean).join(' ').slice(0, 80),
-          visible: !!r.vis, created: Number(r.created) || 0, cwd: r.cwd || '', model: r.model || '',
+          visible: !!r.vis, sub: !!r.sub, created: Number(r.created) || 0, cwd: r.cwd || '', model: r.model || '',
           pinned: !!r.pinned, archived: !!r.archived, tokens: Number(r.tokens) || 0,
         });
       }
@@ -648,7 +751,7 @@ function mergeIntoVault(saved, oldDir, src, stats, onProgress) {
       if (onProgress) onProgress({ phase: 'copy', file: finalRel });
     }
     // 文件：聊天原文跟着会话走；其他文件新的留下、旧的挪进「旧版本」；备份里有、src 没有的一律保留
-    mergeFiles(saved, src.root, { dec: decVault, owners, stats, rels: src.rels, keepOld, placed: () => {}, localConfig: false });
+    mergeFiles(saved, src.root, { dec: decVault, owners, stats, rels: src.rels, keepOld, placed: () => {}, localConfig: false, vault: true });
     return { decSrc, decVault };
   } finally {
     for (const tmp of Object.values(snaps)) removeTemp(tmp);
@@ -717,8 +820,28 @@ async function backup(o, { onProgress } = {}) {
   const aliveAt = String((prev.synced > prev.time ? prev.synced : prev.time) || '') || now();
   const aliveMs = Number(prev.seenAt) || deletedAt({ time: aliveAt }) || Date.now(); // seenAt：上次记下 ids 的时间（毫秒）
   man.deleted = man.deleted || {};
-  // 同一条删了、同步回来、又删：是新的一次删除，记录换成这次的
-  if (prevIds) for (const id of prevIds) if (!liveIds.has(id)) man.deleted[id] = { time: now(), aliveAt, aliveMs, machine: me.name };
+  const gone = prevIds ? prevIds.filter(id => !liveIds.has(id)) : [];
+  // 按会话来数：子任务（另开的小会话）不算，归档的也算；备份库里查不到的也算上（宁可多问，不悄悄记成删除）
+  const vth = gone.length ? threadsIn(saved) : null;
+  const counts = id => { const t = vth && vth.get(id); return !t || worthAsking(t); };
+  const goneN = gone.filter(counts).length;
+  let vanishedNew = 0;
+  if (gone.length && bulkVanish(goneN, prevIds.filter(counts).length, [...liveIds].filter(counts).length)) {
+    // 一下少了很多条：先记成「等用户确认」，不当成删除（见上面「一下少了很多条」）
+    man.vanished = man.vanished || {};
+    const pend = man.vanished[me.id] = man.vanished[me.id] || {};
+    for (const id of gone) pend[id] = { time: now(), aliveAt, aliveMs, machine: me.name };
+    vanishedNew = goneN;
+  } else {
+    // 同一条删了、同步回来、又删：是新的一次删除，记录换成这次的
+    for (const id of gone) man.deleted[id] = { time: now(), aliveAt, aliveMs, machine: me.name };
+  }
+  // 等确认的那些又回到了这台（比如从时间机器恢复了）：不用再问
+  const pendNow = pendingOf(man, me.id);
+  if (pendNow) {
+    for (const id of Object.keys(pendNow)) if (liveIds.has(id)) delete pendNow[id];
+    if (!Object.keys(pendNow).length) { delete man.vanished[me.id]; if (!Object.keys(man.vanished).length) delete man.vanished; }
+  }
   man.machines = man.machines || {};
   if (man.machine && !man.machines[man.machine.id]) man.machines[man.machine.id] = { name: man.machine.name, time: man.time };
   man.machines[me.id] = { ...(man.machines[me.id] || {}), name: me.name, time: now(), seenAt: Date.now(), ids: [...liveIds] };
@@ -728,6 +851,8 @@ async function backup(o, { onProgress } = {}) {
   return {
     time: man.time, run, files: stats.n, bytes: stats.size, displaced: stats.displaced, skipped: stats.skipped,
     added: stats.added, updated: stats.updated,
+    // 这次发现一下少了多少条（左侧能看到的）、现在等用户确认的有哪些
+    vanishedNew, vanished: heldList(man, me.id, ths, liveIds, staleDeleted(man, new Map([...(ths || new Map())].map(([id, t]) => [id, t.ms])))), vanishedAt: firstTime(pendingOf(man, me.id)), vanishedUpTo: lastTime(pendingOf(man, me.id)),
     visible: visible.length, total: ths ? ths.size : 0, latest: man.latest, size: treeSize(saved), seconds: (Date.now() - t0) / 1000, line,
   };
 }
@@ -752,11 +877,19 @@ function absorb(o, srcVault, { from = '另一台电脑', onProgress } = {}) {
   const t0 = Date.now();
   const { saved, marker, run, oldDir, stats } = startVault(o);
   mergeIntoVault(saved, oldDir, { dbs: srcDbs, root: sroot, rels: [...DIRS, ...FILES].filter(x => exists(path.join(sroot, x))) }, stats, onProgress);
-  // 删除记录、各台电脑的记录：两边合起来，同一台取较新的那条
-  man.deleted = mergeDeleted(man.deleted, sman.deleted);
+  // 删除记录、各台电脑的记录：两边合起来，同一台取较新的那条。
+  // 「一下少了、等用户确认」的记录（vanished）只对记下它的那台电脑有用，不从对方拿，这台自己的原样留着
+  // 对方的删除记录：时间不能晚于现在（对方时钟不准，或者记录不对，都不能让会话永远同步不回来）
+  const nowMs = Date.now(), theirs = {};
+  for (const [id, d] of Object.entries((sman.deleted && typeof sman.deleted === 'object') ? sman.deleted : {})) {
+    if (!d || typeof d !== 'object') continue;
+    theirs[id] = deletedAt(d) > nowMs ? { ...d, aliveMs: nowMs } : d;
+  }
+  man.deleted = mergeDeleted(man.deleted, theirs);
   man.machines = man.machines || {};
   const when = m => String((m && (m.synced > m.time ? m.synced : m.time)) || '');
-  for (const [id, m] of Object.entries(sman.machines || {})) if (!man.machines[id] || when(m) > when(man.machines[id])) man.machines[id] = m;
+  // 「这台电脑」自己的记录只认这台记下的，不拿对方那里的（对方那份要么更旧，要么不该由它来定）
+  for (const [id, m] of Object.entries(sman.machines || {})) if (id !== me.id && (!man.machines[id] || when(m) > when(man.machines[id]))) man.machines[id] = m;
   if (!man.codexVersion) man.codexVersion = sman.codexVersion || '';
   const { visible, ths, line } = finishVault(o, man, saved, run, me, stats, marker, `${me.name}（收到「${from}」）`);
   return { time: man.time, run, files: stats.n, bytes: stats.size, displaced: stats.displaced, added: stats.added, updated: stats.updated,
@@ -831,10 +964,11 @@ async function status(o) {
   const man = loadManifest(o.vault);
   const saved = path.join(o.vault, 'codex');
   const me = machine(o);
-  let list = [];
+  let list = [], vths = null;
   if (man && man.complete) {
     const state = Object.keys(man.dbs || {}).find(r => family(r) === 'state.sqlite');
     const ths = state && exists(path.join(saved, state)) ? threads(path.join(saved, state)) : null;
+    vths = ths;
     list = [...(ths || new Map())].filter(([, t]) => t.visible).map(([id, t]) => ({ id, ...t })).sort((a, b) => b.ms - a.ms);
   }
   // 这台电脑上的 Codex
@@ -858,10 +992,17 @@ async function status(o) {
   if (man && man.complete) {
     const mine = liveTh || new Map();
     const theirs = new Map(list.map(t => [t.id, t]));
-    const stale = staleDeleted(man, new Map(list.map(t => [t.id, t.ms])));
-    const toHere = list.filter(t => (mine.has(t.id) ? t.ms > mine.get(t.id).ms : !stale.has(t.id))).map(t => ({ title: t.title, ms: t.ms }));
+    const clock = new Map(list.map(t => [t.id, t.ms]));
+    const stale = staleDeleted(man, clock), held = heldVanished(man, clock, me.id);
+    const toHere = list.filter(t => (mine.has(t.id) ? t.ms > mine.get(t.id).ms : !stale.has(t.id) && !held.has(t.id))).map(t => ({ title: t.title, ms: t.ms }));
+    if (vths) { // 归档了的、这台没有的：同步时一样放回来
+      const all = new Map([...vths].map(([id, t]) => [id, t.ms]));
+      const st2 = staleDeleted(man, all), hd2 = heldVanished(man, all, me.id);
+      for (const [id, t] of vths) if (archivedMissing(t, id, mine, st2, hd2)) toHere.push({ title: t.title, ms: t.ms, archived: true });
+    }
+    const vanished = heldList(man, me.id, vths, new Set(mine.keys()), stale).length;
     const toVault = [...mine].filter(([id, t]) => t.visible && (!theirs.has(id) ? true : t.ms > theirs.get(id).ms)).map(([, t]) => ({ title: t.title, ms: t.ms }));
-    sync = { toHere: toHere.length, toVault: toVault.length, toHereList: toHere.slice(0, 20), toVaultList: toVault.slice(0, 20),
+    sync = { toHere: toHere.length, toVault: toVault.length, toHereList: toHere.slice(0, 20), toVaultList: toVault.slice(0, 20), vanished,
       machines: Object.values(man.machines || {}).map(m => ({ name: m.name, time: m.time, synced: m.synced || null })) };
   }
   const cats = man && man.complete ? categories(saved) : [];
@@ -917,12 +1058,12 @@ async function planRestore(o) {
   for (const [rel, info] of Object.entries(man.dbs)) {
     const other = famMine.get(family(rel));
     if (other && other !== rel && num(rel) > num(other)) {
-      throw new CodexError(`这台电脑上的 Codex 比备份那台旧（数据库 ${other}，备份里是 ${rel}）。请先把这台电脑的 ChatGPT 更新到最新版，打开一次再退出，然后再同步。`, 'CODEX_OLDER');
+      throw new CodexError(`这台电脑上的 Codex 比备份那台旧（数据库 ${other}，备份里是 ${rel}）。请先把这台电脑的 ChatGPT 更新到最新版，打开一次再关掉，然后再同步。`, 'CODEX_OLDER');
     }
     if (other && other === rel && info.version != null) {
       const v = await readable(path.join(home, other), scratch, inUse, async p => dbInfo(p).version);
       if (v != null && info.version > v) {
-        throw new CodexError(`这台电脑上的 Codex 比备份那台旧（${rel} 版本 ${v} < ${info.version}）。请先把这台电脑的 ChatGPT 更新到最新版，打开一次再退出，然后再同步。`, 'CODEX_OLDER');
+        throw new CodexError(`这台电脑上的 Codex 比备份那台旧（${rel} 版本 ${v} < ${info.version}）。请先把这台电脑的 ChatGPT 更新到最新版，打开一次再关掉，然后再同步。`, 'CODEX_OLDER');
       }
     }
   }
@@ -935,7 +1076,8 @@ async function planRestore(o) {
     from: man.machine, time: man.time, backupId: man.backupId, me, sameMachine: !!man.machine && man.machine.id === me.id,
     machines: Object.values(man.machines || {}).map(m => m.name),
     comparable: !!(mineTh && theirs), mineCount: 0, theirsCount: 0, mineLatest: null, theirsLatest: null,
-    toAdd: [], toUpdate: [], skippedDeleted: [], mineOnly: 0, newer: [],
+    toAdd: [], toUpdate: [], skippedDeleted: [], vanished: [], vanishedAt: firstTime(pendingOf(man, me.id)), vanishedUpTo: lastTime(pendingOf(man, me.id)),
+    archivedAdd: 0, mineOnly: 0, newer: [],
     bytes: treeSize(saved), items: (man.items || []).length, aside: asideRoot(o), running: codexProcesses(o),
   };
   if (plan.comparable) {
@@ -944,15 +1086,22 @@ async function planRestore(o) {
     plan.mineCount = vm.length; plan.theirsCount = vt.length;
     plan.mineLatest = vm[0] ? { title: vm[0].title, ms: vm[0].ms } : null;
     plan.theirsLatest = vt[0] ? { title: vt[0].title, ms: vt[0].ms } : null;
-    const stale = staleDeleted(man, new Map([...theirs].map(([id, t]) => [id, t.ms])));
+    const clock = new Map([...theirs].map(([id, t]) => [id, t.ms]));
+    const stale = staleDeleted(man, clock), held = heldVanished(man, clock, me.id);
     for (const [id, t] of theirs) {
-      if (!t.visible) continue;
+      if (!t.visible) {
+        // 归档了的会话（不在左侧列表里）：这台没有的，同步时一样放回来；单独计数，界面上另外说
+        if (archivedMissing(t, id, mineTh, stale, held)) plan.archivedAdd++;
+        continue;
+      }
       const m = mineTh.get(id);
       if (!m && stale.has(id)) plan.skippedDeleted.push({ title: t.title, ms: t.ms });
+      else if (!m && held.has(id)) continue; // 一下少了的、用户还没确认：先不加回来（下面单独列）
       else if (!m) plan.toAdd.push({ title: t.title, ms: t.ms });
       else if (t.ms > m.ms) plan.toUpdate.push({ title: t.title, ms: t.ms });
     }
     plan.toAdd.sort((a, b) => b.ms - a.ms); plan.toUpdate.sort((a, b) => b.ms - a.ms); plan.skippedDeleted.sort((a, b) => b.ms - a.ms);
+    plan.vanished = heldList(man, me.id, theirs, new Set(mineTh.keys()), stale);
     plan.mineOnly = [...mineTh].filter(([id, t]) => t.visible && !theirs.has(id)).length;
     plan.afterCount = vm.length + plan.toAdd.length;
   }
@@ -971,7 +1120,7 @@ function freeBytes(p) {
 async function applyRestore(o, { onProgress } = {}) {
   o = resolve(o);
   const plan = await planRestore(o);
-  if (plan.running.length) throw new CodexError('Codex（ChatGPT）还在运行。请先完全退出 ChatGPT，再同步。', 'CODEX_RUNNING', { running: plan.running });
+  if (plan.running.length) throw new CodexError('ChatGPT（Codex）还开着。请先把 ChatGPT App 整个关掉（不是退出登录），再同步。', 'CODEX_RUNNING', { running: plan.running });
   const home = o.codexHome;
   const { man, saved } = checkBackup(o.vault);
   const mineDbs = F.isDir(home) ? dbItems(home) : [];
@@ -998,7 +1147,9 @@ async function applyRestore(o, { onProgress } = {}) {
     }
     const mineState = famMine.get('state.sqlite');
     const theirState = Object.keys(man.dbs).find(r => family(r) === 'state.sqlite');
-    dec = decisionsFor(mineState ? tmps[mineState] : null, theirState ? path.join(saved, theirState) : null, o2 => staleDeleted(man, o2)); // 删了以后没人动过的不同步
+    // 删了以后没人动过的不同步；一下少了、用户还没确认的也先不加回来
+    dec = decisionsFor(mineState ? tmps[mineState] : null, theirState ? path.join(saved, theirState) : null,
+      o2 => new Set([...staleDeleted(man, o2), ...heldVanished(man, o2, me.id)]));
     const owners = rollOwners(theirState ? path.join(saved, theirState) : null, rollOwners(mineState ? tmps[mineState] : null));
     const changed = [];
     for (const rel of Object.keys(man.dbs)) {
@@ -1057,7 +1208,11 @@ async function applyRestore(o, { onProgress } = {}) {
   man.machines[me.id] = { ...(man.machines[me.id] || { name: me.name }), synced: now(), seenAt: Date.now(), ids: [...new Set([...dec.baseIds, ...dec.raw.add])] };
   saveManifest(o.vault, man);
   save();
+  const vt = threadsIn(saved);
+  const shown = id => { const t = vt && vt.get(id); return !t || t.visible; };
+  const archived = id => { const t = vt && vt.get(id); return !!t && !t.visible && !!t.archived && !t.sub; };
   return { run, aside, placed: record.placed.length, moved: record.moved.length, added: dec.raw.add.length, updated: dec.raw.update.length,
+    shownAdded: dec.raw.add.filter(shown).length, shownUpdated: dec.raw.update.filter(shown).length, archivedAdded: dec.raw.add.filter(archived).length,
     theirsCount: plan.theirsCount, afterCount: plan.afterCount, newer: 0 };
 }
 
@@ -1087,7 +1242,7 @@ async function undo(o, run) {
     .filter(r => r && !r.undone && !r.failed).sort((a, b) => String(b.run).localeCompare(String(a.run)))[0];
   if (latest && latest.run !== record.run) throw new CodexError('只能撤销最近的一次还原。请先撤销后面那次。', 'NOT_LATEST');
   const running = codexProcesses(o);
-  if (running.length) throw new CodexError('Codex（ChatGPT）还在运行。请先完全退出 ChatGPT，再撤销。', 'CODEX_RUNNING', { running });
+  if (running.length) throw new CodexError('ChatGPT（Codex）还开着。请先把 ChatGPT App 整个关掉（不是退出登录），再撤销。', 'CODEX_RUNNING', { running });
   record.asideDir = record.asideDir || path.join(o.vault, '还原前', record.run); // Python 版的记录没有这一项
   const home = o.codexHome;
   // 动手之前先核对：还原前的数据必须都还在，否则一样都不动
@@ -1115,6 +1270,6 @@ async function undo(o, run) {
 }
 
 module.exports = {
-  resolve, backup, absorb, status, history, planRestore, applyRestore, undo, codexProcesses, machineId, DIRS, FILES,
+  resolve, backup, absorb, status, history, planRestore, applyRestore, undo, answerVanished, codexProcesses, machineId, DIRS, FILES, linkInPath,
   dbItems, managed, threads, entries, treeSize, categories, CATEGORIES, CodexError, PART, sql, rollKey, readable, scratchDir,
 };

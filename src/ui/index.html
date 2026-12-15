@@ -35,7 +35,7 @@
         <span class="lb">总览<small>OVERVIEW</small></span></a>
       <a data-v="sync"><span class="ix">02</span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg>
-        <span class="lb">一键同步<small>SYNC</small></span><span class="badge" id="syncBadge">—</span></a>
+        <span class="lb">Claude<small>CLAUDE CODE</small></span><span class="badge" id="syncBadge">—</span></a>
       <a data-v="codex"><span class="ix">03</span>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 10l3 2.5-3 2.5"/><path d="M12.5 15.5h4"/></svg>
         <span class="lb">Codex<small>CODEX</small></span><span class="badge" id="cxBadge" style="display:none">—</span></a>
@@ -81,24 +81,24 @@
     <section class="view on" id="v-overview">
       <div class="vh">
         <div><h1 class="glitch" data-text="系统总览">系统总览</h1>
-          <div class="sub">SYSTEM OVERVIEW · <em>所有账号的会话，汇于一处</em></div></div>
+          <div class="sub">SYSTEM OVERVIEW · <em>Claude、Codex、网页导出：所有会话汇于一处</em></div></div>
         <div class="acts">
-          <button class="btn" id="btnBackup">⤓ 立即备份</button>
-          <button class="btn primary" data-go="sync">⟳ 一键同步</button>
+          <button class="btn cap" id="btnBackup" title="把这台电脑上 Claude、Codex 的会话都存进备份库。App 开着也可以，只写备份库，不改 Claude、Codex。"><span>⤓ 全部备份</span><small>这台 → 备份库</small></button>
+          <button class="btn primary cap" id="btnSyncAll" title="先把这台备份一次，再把备份库里比这台新的会话合进这台的 Claude（当前登录的账号）和 Codex。这台原有的会话都留着，同一条取较新的；备份库没有更新的就什么都不写。写入前要先关掉对应的 App（不是退出登录），可以撤销。"><span>⟲ 全部同步到这台</span><small>备份库 → 这台</small></button>
         </div>
       </div>
       <div class="stats">
-        <div class="panel stat"><div class="k">已接入账号<small>ACCOUNTS</small></div>
-          <div class="v"><span id="stAcc">0</span><u>个</u></div><div class="d" id="stAccD">—</div><svg class="spark" data-spark="1"></svg></div>
-        <div class="panel stat"><div class="k">备份内会话<small>SESSIONS</small></div>
-          <div class="v"><span id="stSess">0</span><u>条</u></div><div class="d" id="stSessD">—</div><svg class="spark" data-spark="2"></svg></div>
-        <div class="panel stat"><div class="k">聊天正文<small>TRANSCRIPTS</small></div>
-          <div class="v"><span id="stTx">0</span><u id="stTxU">MB</u></div><div class="d" id="stTxD">—</div><svg class="spark" data-spark="3"></svg></div>
-        <div class="panel stat"><div class="k">当前账号<small>CURRENT</small></div>
-          <div class="v"><span id="stCur">0</span><u>条</u></div><div class="d" id="stCurD">—</div><svg class="spark" data-spark="4"></svg></div>
+        <div class="panel stat ov-app" data-go="sync" title="点开 Claude 页"><div class="k"><i class="ov-dot" style="color:var(--cyan)"></i>Claude Code<small>CLAUDE</small></div>
+          <div class="v"><span id="stCl">0</span><u>条会话</u></div><div class="d" id="stClD">—</div><svg class="spark" data-spark="1"></svg></div>
+        <div class="panel stat ov-app" data-go="codex" title="点开 Codex 页"><div class="k"><i class="ov-dot" style="color:var(--violet)"></i>Codex<small>CODEX</small></div>
+          <div class="v"><span id="stCx">0</span><u>条会话</u></div><div class="d" id="stCxD">—</div><svg class="spark" data-spark="2"></svg></div>
+        <div class="panel stat ov-app" data-go="web" title="点开网页导出页"><div class="k"><i class="ov-dot" style="color:var(--green)"></i>网页导出<small>SHARE LINK</small></div>
+          <div class="v"><span id="stWe">0</span><u>条</u></div><div class="d" id="stWeD">—</div><svg class="spark" data-spark="3"></svg></div>
+        <div class="panel stat"><div class="k">备份库<small>VAULT</small></div>
+          <div class="v"><span id="stVa">0</span><u id="stVaU">MB</u></div><div class="d" id="stVaD">—</div><svg class="spark" data-spark="4"></svg></div>
       </div>
       <div class="ov-grid">
-        <div class="panel map"><div class="ph"><b>账号星图</b><span>// ACCOUNT CONSTELLATION</span><div class="r"><em class="live">LIVE</em></div></div>
+        <div class="panel map"><div class="ph"><b>全局星图</b><span>// GLOBAL MAP</span><div class="r"><span class="map-lg"><svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.6"/></svg>Claude 账号<svg viewBox="0 0 12 12" class="h"><path d="M3.5 1.7h5L11 6 8.5 10.3h-5L1 6z"/></svg>App<svg viewBox="0 0 18 12" class="d"><path d="M1 6h16"/></svg>虚线：还没备份 / 可同步</span><em class="live">LIVE</em></div></div>
           <canvas id="cv-map"></canvas></div>
         <div class="ov-right">
           <div class="panel"><div class="ph"><b>备份完整度</b><span>// INTEGRITY</span></div>
@@ -107,7 +107,7 @@
                 <circle cx="64" cy="64" r="54" fill="none" stroke="rgba(53,255,180,.12)" stroke-width="8"/>
                 <circle id="integArc" cx="64" cy="64" r="54" fill="none" stroke="#35ffb4" stroke-width="8" stroke-linecap="round" stroke-dasharray="339.3" stroke-dashoffset="339.3" style="filter:drop-shadow(0 0 6px #35ffb4);transition:stroke-dashoffset 1.6s cubic-bezier(.2,.8,.2,1)"/>
                 <circle cx="64" cy="64" r="43" fill="none" stroke="rgba(60,232,255,.25)" stroke-width="1" stroke-dasharray="2 5"/>
-              </svg><div class="c"><b><span id="integNum">0</span>%</b><small>有正文</small></div></div>
+              </svg><div class="c"><b><span id="integNum">0</span>%</b><small>Claude 有正文</small></div></div>
               <div class="chk" id="integChk"></div>
             </div>
           </div>
@@ -117,12 +117,16 @@
       </div>
     </section>
 
-    <!-- 02 一键同步 -->
+    <!-- 02 Claude：备份、同步到当前登录的账号 -->
     <section class="view" id="v-sync">
       <div class="vh">
-        <div><h1 class="glitch" data-text="一键同步">一键同步</h1>
-          <div class="sub">MERGE ENGINE · <em>先备份，再把所有账号的会话合进当前账号，同一会话只留最新版本</em></div></div>
-        <div class="acts"><span class="pill" id="syRoute">来源 <b>—</b> → 目标 <b>—</b></span></div>
+        <div><h1 class="glitch" data-text="Claude 备份">Claude 备份</h1>
+          <div class="sub">CLAUDE SYNC · <em>所有账号、几台电脑的会话合在一起，同步进当前登录的账号，同一会话只留最新版本</em></div></div>
+        <div class="acts">
+          <span class="pill" id="syRoute">来源 <b>—</b> → 目标 <b>—</b></span>
+          <button class="btn cap" id="syBackup" title="把这台电脑上所有 Claude 账号的会话存进备份库。Claude 开着也可以，只写备份库，不改 Claude。"><span>⤓ 只备份</span><small>这台 Claude → 备份库</small></button>
+          <button class="btn primary cap" id="sySync" title="先备份，再把备份库里的会话（别的账号、别的电脑的）合进当前登录的账号。这台原有的会话都留着，同一条取较新的；备份库没有更新的就什么都不写。写入前要先关掉 Claude App（不是退出登录），可以撤销。"><span>⟲ 同步到这台</span><small>备份库 → 当前登录的账号</small></button>
+        </div>
       </div>
       <div class="sy-grid">
         <div class="panel sy-stage" id="syStage"><div class="ph"><b>会话合并引擎</b><span>// MERGE ENGINE</span><div class="r"><em class="live">READY</em></div></div>
@@ -132,7 +136,7 @@
               <g class="r1"><circle cx="118" cy="118" r="113" fill="none" stroke="#3ce8ff" stroke-opacity=".55" stroke-width="1.2" stroke-dasharray="4 7"/></g>
               <g class="r2"><circle cx="118" cy="118" r="98" fill="none" stroke="#a46bff" stroke-opacity=".7" stroke-width="2" stroke-dasharray="88 50 12 50"/></g>
             </svg>
-            <div class="core"><b>开始同步</b><small>ENGAGE</small></div>
+            <div class="core"><b>同步到这台</b><small>ENGAGE</small></div>
           </button>
           <div class="stepper" id="syStep">
             <div class="step"><i>1</i>备份与扫描</div><div class="step"><i>2</i>比对去重</div><div class="step"><i>3</i>安全存档</div>
@@ -141,7 +145,7 @@
         </div>
         <div class="sy-right">
           <div class="panel term"><div class="ph"><b>系统日志</b><span>// CONSOLE</span><div class="r"><span id="syClock" style="font-family:var(--mono);font-size:11px;color:var(--dim)">00:00.0</span></div></div>
-            <div class="body" id="syLog"><div class="ln idle">等待指令 … 点击「开始同步」<span class="cur"></span></div></div></div>
+            <div class="body" id="syLog"><div class="ln idle">等待指令 … 点「同步到这台」<span class="cur"></span></div></div></div>
           <div class="panel result hide" id="syRes"><div class="ph"><b>同步结果</b><span>// RESULT</span></div>
             <div class="rgrid">
               <div><b style="color:var(--cyan)" id="rNew">0</b><small>新建</small></div>
@@ -162,7 +166,7 @@
           <div class="sub">CODEX SYNC · <em>ChatGPT 里的 Codex：几台电脑的会话合在一起，同一条以最新的为准</em></div></div>
         <div class="acts">
           <button class="btn cap" id="cxBackup" title="把这台电脑的 Codex 会话存进备份库。只写备份库，不改这台的 Codex。"><span>⤓ 只备份</span><small>这台 Codex → 备份库</small></button>
-          <button class="btn primary cap" id="cxRestore" title="把备份库里的会话（包括从别的电脑收到的）合进这台的 Codex，接着聊。这台原有的会话都留着，同一条取较新的；要先退出 Codex，可以撤销。"><span>⟲ 同步到这台</span><small>备份库 → 这台 Codex</small></button>
+          <button class="btn primary cap" id="cxRestore" title="把备份库里的会话（包括从别的电脑收到的）合进这台的 Codex，接着聊。这台原有的会话都留着，同一条取较新的；写入前要先关掉 ChatGPT App（不是退出登录），可以撤销。"><span>⟲ 同步到这台</span><small>备份库 → 这台 Codex</small></button>
         </div>
       </div>
       <div class="cx-top">
@@ -222,11 +226,11 @@
     <section class="view" id="v-migrate">
       <div class="vh">
         <div><h1 class="glitch" data-text="局域网同步">局域网同步</h1>
-          <div class="sub">LAN SYNC · <em>同一个网络里的两台电脑：在要接着用的那台上，把另一台的最新备份拿过来</em></div></div>
+          <div class="sub">LAN SYNC · <em>同一个网络里的两台电脑互传备份：拿过来、发过去都行，点中间的箭头换方向</em></div></div>
         <div class="acts mg-head">
-          <div class="devsel"><span><small id="selRoleL">FROM</small><b id="selL">另一台电脑</b></span>
-            <i id="swapBtn" title="方向：从另一台拿到这台"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M14 6l6 6-6 6"/></svg></i>
-            <span><small id="selRoleR">TO · 这台</small><b id="selR">这台电脑</b></span></div>
+          <div class="devsel"><span><small id="selRoleL">从 · FROM</small><b id="selL">另一台电脑</b></span>
+            <button id="swapBtn" title="点一下换方向：拿过来 / 发过去"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M14 6l6 6-6 6"/></svg></button>
+            <span><small id="selRoleR">到这台 · TO</small><b id="selR">这台电脑</b></span></div>
           <button class="btn primary" id="mgGo" disabled>先选一台电脑</button>
         </div>
       </div>
@@ -235,7 +239,7 @@
           <div class="ms-me">
             <div class="ms-h"><svg class="ms-ico" id="meIco" viewBox="0 0 40 30"></svg>
               <div><small>这台电脑 · THIS</small><b id="lnMe">这台电脑</b><span id="lnAddr">没有打开「允许其他电脑来同步」</span></div></div>
-            <div class="ms-sw"><i class="dot amber" id="lnDot"></i><span id="lnTag">允许其他电脑来同步</span><button class="tg-sw" id="lnSw" title="打开后，配对过的电脑可以来拿这台的备份"></button></div>
+            <div class="ms-sw"><i class="dot amber" id="lnDot"></i><span id="lnTag">允许其他电脑来同步</span><button class="tg-sw" id="lnSw" title="打开后，配对过的电脑可以来拿这台的备份，也可以把它的备份发到这台（只进这台的备份库）"></button></div>
             <button class="btn sm ms-pair" id="lnPairBtn">＋ 配对新电脑</button>
           </div>
           <div class="ms-cap"><b>已配对的电脑</b><span>// PAIRED</span><em id="lnPairedN"></em></div>
@@ -247,6 +251,7 @@
         <div class="panel mg-stage" id="mgStage">
           <div class="mg-status">STATUS <b id="mgStatus">待命 · STANDBY</b></div>
           <div class="mg-flow" id="mgFlow"><b id="mgPct">—</b><span id="mgFile"></span></div>
+          <div class="mg-hint hide" id="mgHint"></div>
           <svg id="mgSvg" viewBox="0 0 1300 470" preserveAspectRatio="xMidYMid meet">
             <defs>
               <linearGradient id="gArc" x1="0" x2="1"><stop offset="0" class="s-cyan"/><stop offset=".5" class="s-mid"/><stop offset="1" class="s-violet"/></linearGradient>
@@ -386,7 +391,15 @@
             <div class="opt"><div><b>音效</b><span>操作提示音与完成音</span></div><div class="ctl"><button class="tg-sw on" id="sfxSw"></button></div></div>
             <div class="opt"><div><b>背景粒子</b><span>关闭可降低耗电</span></div><div class="ctl"><button class="tg-sw on" id="bgSw"></button></div></div>
             <div class="opt"><div><b>启动动画</b><span>每次打开时播放</span></div><div class="ctl"><button class="tg-sw on" id="bootSw"></button></div></div>
-            <div class="opt"><div><b>版本</b><span>会话方舟 · SESSION ARK</span></div><div class="ctl path" id="verV">—</div></div>
+          </div></div>
+        <div class="panel st-about"><div class="ph"><b>关于</b><span>// ABOUT</span></div>
+          <div class="ab-grid">
+            <div class="st-p">
+              <div class="opt"><div><b>联系开发者</b><span>联系开发者微信：<em class="wx" id="wxId">QiuEcho77</em></span></div><div class="ctl"><button class="btn sm" id="wxCopy">复制微信号</button></div></div>
+              <div class="opt"><div><b>赞助开发者</b><span>觉得好用的话，可以扫码赞助，金额随意</span></div><div class="ctl"><button class="btn sm primary" id="donateBtn">赞助开发者</button></div></div>
+              <div class="opt"><div><b>版本</b><span>会话方舟 · SESSION ARK</span></div><div class="ctl path" id="verV">—</div></div>
+            </div>
+            <div class="ab-note"><b>免责声明</b><p>软件为免费开源，如果通过付费渠道获得，请退款。</p><p>开源软件可能存在 bug，获取最新版可加微信交流。</p></div>
           </div></div>
       </div>
     </section>

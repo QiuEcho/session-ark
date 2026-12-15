@@ -636,7 +636,10 @@ test('21 笔记本 10 个项目 → mini 只留 2 个、聊一个月 → 同步�
     }
     c.close(); h.close();
     mini.chat('t1', 'mini 上聊了一个月'); mini.chat('t2', 'mini 上也聊了');
-    await C.backup(opts(s, 'mini', mini.home));
+    // 一下少了 10 条里的 8 条：先记成等用户确认（1.5.0 起）；用户说是自己删的，照删除算
+    const rm = await C.backup(opts(s, 'mini', mini.home));
+    assert.equal(rm.vanishedNew, 8);
+    assert.equal(C.answerVanished(opts(s, 'mini', mini.home), 'mine').count, 8);
     // 回到笔记本：先备份（笔记本自己没删东西），再同步到这台
     await C.backup(opts(s, '笔记本', lap.home));
     const plan = await C.planRestore(opts(s, '笔记本', lap.home));
@@ -683,6 +686,7 @@ test('21 笔记本 10 个项目 → mini 只留 2 个、聊一个月 → 同步�
       c2.close();
       Object.setPrototypeOf(m2, FakeCodex.prototype).chat('t1', 'mini 上聊了一个月');
       await C.backup(mo);
+      C.answerVanished(mo, 'mine'); // 一下删了 8 条：用户确认是自己删的
       const st2 = path.join(s2.data, `.局域网接收-2${C.PART}`, 'Codex');
       fs.cpSync(path.join(miniData, 'Codex'), st2, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
       C.absorb(opts(s2, '笔记本', lap2.home), st2, { from: 'mini' });
@@ -699,5 +703,319 @@ test('21 笔记本 10 个项目 → mini 只留 2 个、聊一个月 → 同步�
       await C.applyRestore(mo);
       assert.deepEqual(m2.titles(), ['项目t1', '项目t2', '项目t6'], '局域网：只有接着做过的 t6 回到 mini');
     } finally { s2.cleanup(); }
+  } finally { s.cleanup(); }
+});
+
+test('22 一下少了很多条（重装系统后先开了 ChatGPT、时间机器恢复旧数据）：不当成删除，先等用户确认；「数据没了」加回来，「是我自己删的」照删除算；不传给别的电脑', async () => {
+  const s = sandbox();
+  try {
+    const home = path.join(s.root, '笔记本', '.codex');
+    const o = opts(s, '笔记本', home);
+    const manifest = () => JSON.parse(fs.readFileSync(path.join(vault(s), 'manifest.json'), 'utf8'));
+    const ids = Array.from({ length: 12 }, (_, i) => `v${i + 1}`);
+    let a = new FakeCodex(home);
+    for (const id of ids) a.chat(id, `${id} 第一句`, `会话${id}`);
+    const all = ids.map(id => `会话${id}`).sort();
+    await C.backup(o);
+
+    // 重装系统：~/.codex 整个没了，先开了 ChatGPT（新的空数据），又新聊了一条
+    fs.rmSync(home, { recursive: true, force: true });
+    a = new FakeCodex(home);
+    a.chat('n1', '重装后新聊的', '重装后新聊的');
+    const r = await C.backup(o);
+    assert.equal(r.vanishedNew, 12, '发现一下少了 12 条');
+    assert.deepEqual(r.vanished.map(t => t.title).sort(), all);
+    assert.ok(r.vanishedAt);
+    assert.equal(Object.keys(manifest().vanished['笔记本']).length, 12, '记成等用户确认');
+    assert.equal(Object.keys(manifest().deleted || {}).length, 0, '没有记成删除');
+    // 别的电脑不受影响：新电脑照常全部同步过去
+    let plan = await C.planRestore(opts(s, 'pc', path.join(s.root, 'pc', '.codex')));
+    assert.equal(plan.toAdd.length, 13, '新电脑：12 条加重装后新聊的 1 条');
+    assert.equal(plan.vanished.length, 0);
+    // 这台：还没回答，先不加回来，单独列出来（不算「你删过的」）
+    plan = await C.planRestore(o);
+    assert.equal(plan.toAdd.length, 0);
+    assert.equal(plan.skippedDeleted.length, 0);
+    assert.deepEqual(plan.vanished.map(t => t.title).sort(), all);
+    let st = await C.status(o);
+    assert.equal(st.sync.vanished, 12);
+    assert.equal(st.sync.toHere, 0, '不算「可以同步过来」');
+    // 「以后再说」：照常同步，这 12 条不加回来，聊天原文也不放进来
+    await C.applyRestore(o);
+    assert.deepEqual(a.titles(), ['重装后新聊的']);
+    assert.ok(!fs.existsSync(a.rollout('v1')));
+    // 再备份：不重复算，也不会变成删除
+    const r2 = await C.backup(o);
+    assert.equal(r2.vanishedNew, 0);
+    assert.equal(r2.vanished.length, 12, '还在等确认');
+    assert.equal(Object.keys(manifest().deleted || {}).length, 0);
+
+    // 局域网：另一台收到这台的备份库，不拿「等确认」的记录
+    const miniData = path.join(s.root, 'mini 的备份库');
+    const mo = { ...opts(s, 'mini', path.join(s.root, 'mini', '.codex')), dataDir: miniData };
+    const stg = path.join(miniData, `.局域网接收-1${C.PART}`, 'Codex');
+    fs.cpSync(vault(s), stg, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    C.absorb(mo, stg, { from: '笔记本' });
+    const mman = JSON.parse(fs.readFileSync(path.join(miniData, 'Codex', 'manifest.json'), 'utf8'));
+    assert.ok(!mman.vanished, '不跟着局域网过去');
+    assert.equal(Object.keys(mman.deleted || {}).length, 0, '也没有变成删除');
+    assert.equal((await C.planRestore(mo)).toAdd.length, 13, 'mini 照常同步');
+
+    // 回答「数据没了」：只改备份库的记录，不碰 ~/.codex；同步时加回来
+    assert.throws(() => C.answerVanished(o, 'delete'), e => e.code === 'BAD_ANSWER');
+    const before = digest(home);
+    assert.equal(C.answerVanished(o, 'lost').count, 12);
+    assert.deepEqual(digest(home), before, '回答不碰 ~/.codex');
+    assert.ok(!manifest().vanished);
+    assert.equal(Object.keys(manifest().deleted || {}).length, 0);
+    await C.backup(o); // 回答完、同步前又备份一次：还是不算删除
+    plan = await C.planRestore(o);
+    assert.equal(plan.toAdd.length, 12);
+    assert.equal(plan.vanished.length, 0);
+    await C.applyRestore(o);
+    assert.deepEqual(a.titles(), [...all, '重装后新聊的'].sort());
+    for (const id of ids) {
+      assert.deepEqual(a.items(id), [`${id} 第一句`], `${id} 的聊天正文回来了`);
+      assert.ok(fs.existsSync(a.rollout(id)), `${id} 的聊天原文回来了`);
+    }
+    assert.equal(C.answerVanished(o, 'lost').count, 0, '没有等确认的：什么都不做');
+
+    // 时间机器恢复了旧数据（少了之后新聊的 10 条）→ 先等确认；又恢复回新的数据 → 那些回来了，不用再问
+    await C.backup(o);
+    const snap = path.join(s.root, '时间机器', '.codex');
+    fs.cpSync(home, snap, { recursive: true, verbatimSymlinks: true });
+    const later = Array.from({ length: 10 }, (_, i) => `w${i + 1}`);
+    for (const id of later) a.chat(id, `${id} 后来聊的`, `后来${id}`);
+    await C.backup(o);
+    const newer = path.join(s.root, '新的', '.codex');
+    fs.cpSync(home, newer, { recursive: true, verbatimSymlinks: true });
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.cpSync(snap, home, { recursive: true, verbatimSymlinks: true });
+    const r3 = await C.backup(o);
+    assert.equal(r3.vanishedNew, 10);
+    assert.equal(Object.keys(manifest().vanished['笔记本']).length, 10);
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.cpSync(newer, home, { recursive: true, verbatimSymlinks: true });
+    const r4 = await C.backup(o);
+    assert.equal(r4.vanishedNew, 0);
+    assert.equal(r4.vanished.length, 0);
+    assert.ok(!manifest().vanished, '又回来了：等确认的记录去掉');
+    assert.equal(Object.keys(manifest().deleted || {}).length, 0);
+
+    // 平时删两条：照样直接记成删除，不问
+    a = FakeCodex.at(home);
+    let c = new DatabaseSync(a.state);
+    for (const id of ['w1', 'w2']) { c.prepare('delete from threads where id = ?').run(id); fs.unlinkSync(a.rollout(id)); }
+    c.close();
+    const r5 = await C.backup(o);
+    assert.equal(r5.vanishedNew, 0);
+    assert.ok(!manifest().vanished);
+    assert.deepEqual(Object.keys(manifest().deleted).sort(), ['w1', 'w2']);
+
+    // 自己一口气删了 10 条：先问；回答「是我自己删的」→ 照删除算，新电脑上也不同步过去
+    const bulk = ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'w3', 'w4'];
+    c = new DatabaseSync(a.state);
+    for (const id of bulk) { c.prepare('delete from threads where id = ?').run(id); fs.unlinkSync(a.rollout(id)); }
+    c.close();
+    const r6 = await C.backup(o);
+    assert.equal(r6.vanishedNew, 10);
+    assert.equal(C.answerVanished(o, 'mine').count, 10);
+    assert.ok(!manifest().vanished);
+    assert.deepEqual(Object.keys(manifest().deleted).sort(), [...bulk, 'w1', 'w2'].sort());
+    plan = await C.planRestore(o);
+    assert.equal(plan.toAdd.length, 0);
+    assert.equal(plan.skippedDeleted.length, 12, '这次的 10 条加上前面的 2 条');
+    const pc2 = path.join(s.root, 'pc2', '.codex');
+    plan = await C.planRestore(opts(s, 'pc2', pc2));
+    assert.equal(plan.toAdd.length, 23 - 12, '删掉的 12 条新电脑上也不同步');
+  } finally { s.cleanup(); }
+});
+
+test('23 一下少了的里面有归档的：也算进去，列出来时标「已归档」；子任务不算数但跟着一起回答；回答只管当时看到的那些', async () => {
+  const s = sandbox();
+  try {
+    const home = path.join(s.root, '笔记本', '.codex');
+    const o = opts(s, '笔记本', home);
+    const manifest = () => JSON.parse(fs.readFileSync(path.join(vault(s), 'manifest.json'), 'utf8'));
+    let a = new FakeCodex(home);
+    a.chat('v1', 'v1 第一句', '看得见1'); a.chat('v2', 'v2 第一句', '看得见2');
+    const arch = Array.from({ length: 20 }, (_, i) => `a${i + 1}`);
+    for (const id of arch) a.chat(id, `${id} 第一句`, `归档${id}`);
+    const subs = ['s1', 's2', 's3', 's4', 's5'];
+    for (const id of subs) a.chat(id, `${id} 子任务`, `子任务${id}`);
+    let c = new DatabaseSync(a.state);
+    for (const id of arch) c.prepare('update threads set archived = 1 where id = ?').run(id);
+    for (const id of subs) c.prepare('update threads set source = ? where id = ?').run('{"subagent":"x"}', id);
+    c.close();
+    await C.backup(o);
+
+    // 重装系统：只剩重装后新聊的一条。左侧看得见的只少了 2 条，但归档的 20 条也没了
+    fs.rmSync(home, { recursive: true, force: true });
+    a = new FakeCodex(home);
+    a.chat('n1', '重装后新聊的', '重装后新聊的');
+    const r = await C.backup(o);
+    assert.equal(r.vanishedNew, 22, '看得见的 2 条 + 归档的 20 条（子任务不算）');
+    assert.equal(r.vanished.length, 22);
+    assert.equal(r.vanished.filter(t => t.archived).length, 20, '归档的标出来');
+    assert.ok(r.vanishedUpTo);
+    assert.equal(Object.keys(manifest().deleted || {}).length, 0, '一条都没记成删除');
+    assert.equal(Object.keys(manifest().vanished['笔记本']).length, 27, '子任务也先留着，跟着一起回答');
+    const plan = await C.planRestore(o);
+    assert.equal(plan.vanished.length, 22);
+    assert.equal(plan.vanishedUpTo, r.vanishedUpTo);
+    assert.equal((await C.status(o)).sync.vanished, 22);
+
+    // 问完以后（比如另一台来拿时自动备份）又记下了一批：回答只管问的时候看到的那些，后来的留着下次问
+    const man = manifest();
+    man.vanished['笔记本'].later1 = { time: '2999-01-01 00:00:00', aliveAt: '2999-01-01 00:00:00', aliveMs: 1, machine: '笔记本' };
+    fs.writeFileSync(path.join(vault(s), 'manifest.json'), JSON.stringify(man));
+    assert.equal(C.answerVanished(o, 'lost', plan.vanishedUpTo).count, 27);
+    assert.deepEqual(Object.keys(manifest().vanished['笔记本']), ['later1'], '后来记下的还在等确认');
+    assert.equal(Object.keys(manifest().deleted || {}).length, 0);
+    assert.equal(C.answerVanished(o, 'mine').count, 1);
+    assert.ok(!manifest().vanished);
+    assert.deepEqual(Object.keys(manifest().deleted), ['later1']);
+
+    // 「数据没了」的那些：同步时连归档的、子任务一起加回来
+    await C.applyRestore(o);
+    assert.equal(a.titles().length, 2 + 20 + 5 + 1);
+  } finally { s.cleanup(); }
+});
+
+test('24 局域网收到的备份库：「这台」的记录只认这台自己记的；对方的删除时间不能比现在还晚', async () => {
+  const s = sandbox();
+  try {
+    const home = path.join(s.root, '笔记本', '.codex');
+    const o = opts(s, '笔记本', home);
+    const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
+    const a = laptop(s);
+    await C.backup(o);
+    const mine = read(path.join(vault(s), 'manifest.json')).machines['笔记本'];
+    // 对方发来的备份库里：一份说「笔记本上有 x0…x19」的记录（比这台自己的还新），还有一条时间在很远将来的删除记录
+    const stg = path.join(s.data, `.局域网接收-1${C.PART}`, 'Codex');
+    fs.cpSync(vault(s), stg, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+    const sm = read(path.join(stg, 'manifest.json'));
+    sm.machines['笔记本'] = { name: '笔记本', time: '2999-01-01 00:00:00', seenAt: Date.now() + 1e10, ids: Array.from({ length: 20 }, (_, i) => `x${i}`) };
+    sm.deleted = { t1: { time: '2999-01-01 00:00:00', aliveAt: '2999-01-01 00:00:00', aliveMs: Date.now() + 1e12, machine: '对方' } };
+    fs.writeFileSync(path.join(stg, 'manifest.json'), JSON.stringify(sm));
+    C.absorb(o, stg, { from: '对方' });
+    let man = read(path.join(vault(s), 'manifest.json'));
+    assert.deepEqual(man.machines['笔记本'], mine, '「这台」的记录还是这台自己记的');
+    assert.ok(man.deleted.t1.aliveMs <= Date.now(), '删除时间不晚于现在');
+    // 再备份：不会因为那份假记录，把这台从没有过的 x0…x19 记成删除或等确认
+    const r = await C.backup(o);
+    assert.equal(r.vanishedNew, 0);
+    man = read(path.join(vault(s), 'manifest.json'));
+    assert.ok(!man.vanished);
+    assert.deepEqual(Object.keys(man.deleted), ['t1']);
+    // t1 在这台接着聊：照样同步（删除时间没被定在将来）
+    a.chat('t1', '项目一 接着聊');
+    await C.backup(o);
+    const plan = await C.planRestore(opts(s, 'pc', path.join(s.root, 'pc', '.codex')));
+    assert.ok(plan.toAdd.some(t => t.title === '项目一'), '删除以后又聊过的照常同步');
+  } finally { s.cleanup(); }
+});
+
+test('25 文件夹链接：备份不顺着备份库里的链接往外写（换成真的文件夹，链接进旧版本）；同步到这台不往这台的链接里写', async () => {
+  const s = sandbox();
+  try {
+    const outside = path.join(s.root, '别的项目');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'SKILL.md'), '别的项目自己的文件');
+    const untouched = () => assert.deepEqual(digest(outside), { 'SKILL.md': crypto.createHash('sha256').update('别的项目自己的文件').digest('hex') }, '「别的项目」一个字都没变');
+    const home = path.join(s.root, '笔记本', '.codex');
+    const o = opts(s, '笔记本', home);
+    const a = laptop(s);
+    a.write('skills/tool/SKILL.md', '笔记本的技能');
+    await C.backup(o);
+
+    // 同步到另一台：那台的 skills/tool 是指向「别的项目」的链接 → 不往里写，链接原样留着
+    const pc = path.join(s.root, 'pc', '.codex');
+    const b = new FakeCodex(pc);
+    b.chat('p1', 'pc 第一句', 'pc 的会话');
+    fs.symlinkSync(outside, path.join(pc, 'skills', 'tool'));
+    await C.applyRestore(opts(s, 'pc', pc));
+    untouched();
+    assert.ok(fs.lstatSync(path.join(pc, 'skills', 'tool')).isSymbolicLink(), '这台的链接不动');
+    assert.ok(b.titles().includes('项目一'), '会话照常同步过来');
+
+    // 备份库里同一个位置变成了指向「别的项目」的链接（比如另一台上是链接）：备份时不顺着它写
+    const vtool = path.join(vault(s), 'codex', 'skills', 'tool');
+    fs.rmSync(vtool, { recursive: true, force: true });
+    fs.symlinkSync(outside, vtool);
+    a.write('skills/tool/SKILL.md', '笔记本的技能 改过');
+    a.write('skills/tool/新文件.md', '新的');
+    await C.backup(o);
+    untouched();
+    assert.ok(fs.lstatSync(vtool).isDirectory() && !fs.lstatSync(vtool).isSymbolicLink(), '备份库里换成了真的文件夹');
+    assert.equal(fs.readFileSync(path.join(vtool, 'SKILL.md'), 'utf8'), '笔记本的技能 改过');
+    assert.equal(fs.readFileSync(path.join(vtool, '新文件.md'), 'utf8'), '新的');
+    const kept = walkAll(path.join(vault(s), '旧版本')).filter(p => p.endsWith(path.join('skills', 'tool')));
+    assert.equal(kept.length, 1, '原来的链接挪进了旧版本');
+    assert.ok(fs.lstatSync(kept[0]).isSymbolicLink());
+  } finally { s.cleanup(); }
+});
+
+test('26 一下少了的全是归档的：选「数据没了」后算「可以同步过来」，同步时真的加回来；完成时看得见的和归档的分开算', async () => {
+  const s = sandbox();
+  try {
+    const home = path.join(s.root, '笔记本', '.codex');
+    const o = opts(s, '笔记本', home);
+    const a = new FakeCodex(home);
+    for (const id of ['v1', 'v2', 'v3']) a.chat(id, `${id} 第一句`, `看得见${id}`);
+    const arch = Array.from({ length: 12 }, (_, i) => `a${i + 1}`);
+    for (const id of arch) a.chat(id, `${id} 第一句`, `归档${id}`);
+    let c = new DatabaseSync(a.state);
+    for (const id of arch) c.prepare('update threads set archived = 1 where id = ?').run(id);
+    c.close();
+    await C.backup(o);
+
+    // 归档的 12 条一下都没了（左侧看得见的一条没少）
+    c = new DatabaseSync(a.state);
+    for (const id of arch) c.prepare('delete from threads where id = ?').run(id);
+    c.close();
+    const r = await C.backup(o);
+    assert.equal(r.vanishedNew, 12);
+    assert.ok(r.vanished.every(t => t.archived));
+    let st = await C.status(o);
+    assert.equal(st.sync.vanished, 12);
+    assert.equal(st.sync.toHere, 0, '还没回答：不算可以同步过来');
+    let plan = await C.planRestore(o);
+    assert.equal(plan.archivedAdd, 0, '还没回答：先不加回来');
+
+    // 回答「数据没了」：状态里算「可以同步过来」，同步计划里也有（以前这里会说「已经是最新的」，一条都不加）
+    assert.equal(C.answerVanished(o, 'lost', plan.vanishedUpTo).count, 12);
+    st = await C.status(o);
+    assert.equal(st.sync.vanished, 0);
+    assert.equal(st.sync.toHere, 12, '归档的、这台没有的：算可以同步过来');
+    plan = await C.planRestore(o);
+    assert.equal(plan.toAdd.length, 0, '看得见的没少');
+    assert.equal(plan.toUpdate.length, 0);
+    assert.equal(plan.archivedAdd, 12, '归档的单独算');
+    assert.equal(plan.afterCount, 3, '「同步后共有」还是只算看得见的');
+
+    const res = await C.applyRestore(o);
+    assert.equal(res.shownAdded, 0);
+    assert.equal(res.shownUpdated, 0);
+    assert.equal(res.archivedAdded, 12);
+    assert.equal(res.added, 12);
+    assert.equal(a.titles().length, 15, '12 条归档的都回来了');
+    st = await C.status(o);
+    assert.equal(st.sync.toHere, 0);
+    assert.equal((await C.planRestore(o)).archivedAdd, 0);
+
+    // 子任务不算在「看得见的」里
+    const b = new FakeCodex(path.join(s.root, '台式机', '.codex'));
+    b.chat('p1', 'p1 第一句', '台式机的会话'); b.chat('k1', 'k1 子任务', '子任务k1');
+    c = new DatabaseSync(b.state);
+    c.prepare('update threads set source = ? where id = ?').run('{"subagent":"x"}', 'k1');
+    c.close();
+    await C.backup(opts(s, '台式机', b.home));
+    plan = await C.planRestore(o);
+    assert.equal(plan.toAdd.length, 1);
+    const res2 = await C.applyRestore(o);
+    assert.equal(res2.added, 2, '子任务也跟着进来了');
+    assert.equal(res2.shownAdded, 1, '完成时只说看得见的那一条');
+    assert.equal(res2.archivedAdded, 0);
   } finally { s.cleanup(); }
 });

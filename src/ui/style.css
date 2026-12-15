@@ -73,11 +73,12 @@ html:not(.native):not(.fs) .faux-lights{display:flex}
 .side-cap{font-family:var(--mono);font-size:9.5px;letter-spacing:.3em;color:var(--faint);padding:0 10px 10px}
 #nav{display:flex;flex-direction:column;gap:4px}
 #nav a{position:relative;display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:4px;
-  color:var(--dim);cursor:pointer;transition:background .25s,color .25s}
+  color:color-mix(in srgb,var(--dim) 72%,var(--text));cursor:pointer;transition:background .25s,color .25s}
 #nav a .ix{font-family:var(--mono);font-size:10px;color:var(--faint);width:16px;transition:color .25s}
 #nav a svg{width:19px;height:19px;flex:none}
-#nav a .lb{font-size:14px;letter-spacing:.04em;line-height:1.15}
-#nav a .lb small{display:block;font-family:var(--mono);font-size:8.5px;letter-spacing:.26em;color:var(--faint);margin-top:2px}
+#nav a .lb{font-size:14px;letter-spacing:.04em;line-height:1.15;font-weight:500}
+#nav a.on .lb{font-weight:600}
+#nav a .lb small{display:block;font-family:var(--mono);font-size:8.5px;font-weight:400;letter-spacing:.26em;color:color-mix(in srgb,var(--faint) 65%,var(--dim));margin-top:2px}
 #nav a:hover{background:rgba(var(--cy),.05);color:var(--text)}
 #nav a.on{color:var(--text);background:linear-gradient(90deg,rgba(var(--cy),.16),rgba(var(--cy),.02))}
 #nav a.on .ix{color:var(--cyan)}
@@ -395,7 +396,17 @@ html:not(.native):not(.fs) .faux-lights{display:flex}
 .rr-i .n{font-family:var(--mono);font-size:11.5px;color:var(--dim);text-align:right}
 
 /* ───────── 设置 ───────── */
-.st-grid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:14px;align-content:start}
+.st-grid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:14px;align-content:start;overflow-y:auto}
+.st-about{grid-column:1/-1}
+.ab-grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:center;padding-right:18px}
+.opt .wx{font-style:normal;font-family:var(--mono);color:var(--cyan);user-select:text;-webkit-user-select:text}
+.ab-note{padding:14px 16px;border:1px solid rgba(var(--am),.3);border-radius:3px;background:rgba(var(--am),.05);font-size:12px;line-height:1.8;color:var(--dim)}
+.ab-note b{display:block;color:var(--amber,#ffb547);font-weight:500;font-size:12.5px;margin-bottom:4px;letter-spacing:.05em}
+.ab-note p{margin:0}
+.mdl.donate{width:400px}
+.donate-b{text-align:center;padding:6px 0 4px}
+.donate-b img{width:300px;height:300px;border-radius:6px;display:block;margin:4px auto 12px;box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.donate-b p{margin:0;font-size:12.5px}
 .st-p{padding:4px 18px 10px}
 .opt{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px dashed rgba(var(--ln),.1)}
 .opt:last-child{border:0}
@@ -486,6 +497,8 @@ html.fs #topbar{padding-left:22px}
 .mdl .mb ul{margin:6px 0 0 18px}
 .mdl .mb .note{margin-top:10px;padding:9px 12px;border:1px solid rgba(var(--am),.35);border-radius:3px;background:rgba(var(--am),.06);color:#ffd88a}
 .mdl .mb .wait{display:flex;align-items:center;gap:10px;margin-top:12px;color:var(--amber)}
+/* 对话框里的小字提示：不是浮动的提示框（.tip 本来是画布上跟着鼠标的那个），按普通段落排 */
+.mdl .mb .tip{position:static;opacity:.85;pointer-events:auto;white-space:normal;font-family:inherit;font-size:12px;border:0;background:none;padding:0;margin-top:10px;z-index:auto}
 .mdl .ma{display:flex;justify-content:flex-end;gap:10px;padding:16px 22px 0}
 .spin{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -501,7 +514,8 @@ html.fs #topbar{padding-left:22px}
 .ln-p .dot{flex:none;background:#3c5368;box-shadow:none}
 .ln-p .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
 .ln-p>div{flex:1;min-width:0}
-.ln-p b{display:block;font-size:13px;font-weight:500}
+.ln-p b{display:block;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ln-p b em{font-style:normal;font-weight:400;font-size:11px;color:var(--faint);margin-left:6px}
 .ln-p small{display:block;font-size:11px;color:var(--dim);margin-top:2px}
 .ln-empty{font-size:12px;color:var(--dim);padding:14px 6px;text-align:center;line-height:1.7}
 .ln-acts{display:flex;gap:8px;justify-content:flex-end}
@@ -787,6 +801,8 @@ html.fs #topbar{padding-left:22px}
 .ln-x{flex:none;width:22px;height:22px;border-radius:50%;color:var(--faint);font-size:11px;opacity:0;transition:all .2s}
 .ln-p:hover .ln-x,.ln-p.sel .ln-x{opacity:1}
 .ln-x:hover{color:var(--red);background:rgba(var(--rd),.1)}
+.ln-x+.ln-x{margin-left:-6px}
+.ln-ed:hover{color:var(--cyan);background:rgba(var(--cy),.1)}
 .ln-empty.sm{padding:8px 6px;font-size:11.5px}
 .mg-side .ln-acts{justify-content:stretch}
 .mg-side .ln-acts .btn{flex:1;justify-content:center;padding:7px 8px}
@@ -830,6 +846,7 @@ html.fs #topbar{padding-left:22px}
 .ln-code{display:flex;justify-content:center;gap:12px;letter-spacing:0}
 .ln-code i{font-style:normal;width:60px;height:74px;display:grid;place-items:center;border:1px solid var(--line2);border-radius:6px;background:rgba(var(--cy),.06);font-size:44px}
 .ln-in.pin{font-size:30px;text-align:center;letter-spacing:.6em;padding-left:.6em;height:58px;margin-top:8px}
+.ln-in.name{font-family:var(--sans);letter-spacing:.02em}
 /* 挑要同步的内容 */
 .mdl.wide{width:900px;max-height:88%}
 .pk-apps{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 10px}
@@ -930,3 +947,21 @@ html.light [fill="#3c5368"]{fill:var(--faint)}
 #swapBtn svg{transition:transform .3s}
 #swapBtn.rev svg{transform:scaleX(-1)}
 #nav a .lb{white-space:nowrap}
+/* 1.5：中间的箭头可以点（拿过来 / 发过去）；舞台下面一句说明 */
+#swapBtn{width:34px;height:34px;border-radius:50%;border:1px solid var(--line2);background:rgba(var(--cy),.05);cursor:pointer;display:grid;place-items:center;transition:border-color .2s,box-shadow .2s,background .2s}
+#swapBtn:hover:not(:disabled){border-color:var(--cyan);box-shadow:0 0 14px rgba(var(--cy),.35);background:rgba(var(--cy),.12)}
+#swapBtn:disabled{cursor:default;opacity:.5}
+#swapBtn svg{width:18px;height:18px;color:var(--cyan)}
+.mg-hint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:2;width:min(880px,86%);padding:9px 16px;border:1px solid var(--line);border-radius:4px;background:rgba(var(--pd),.72);backdrop-filter:blur(4px);font-size:12px;line-height:1.7;color:var(--dim);text-align:center;white-space:pre-line;pointer-events:none}
+.mg-hint.hide{display:none}
+/* 1.5：总览是三家（Claude、Codex、网页导出）的全局视图；前三张卡片点了进对应的页面 */
+.stat.ov-app{cursor:pointer;transition:border-color .2s,box-shadow .2s}
+.stat.ov-app:hover{border-color:rgba(var(--cy),.45);box-shadow:0 0 18px rgba(var(--cy),.12)}
+.stat .k .ov-dot{width:8px;height:8px;border-radius:2px;transform:rotate(45deg);background:currentColor;box-shadow:0 0 8px currentColor;flex:none}
+.stat .d em.am{color:var(--amber)}
+.map-lg{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--dim);margin-right:12px;white-space:nowrap}
+.map-lg svg{width:11px;height:11px;fill:none;stroke:var(--cyan);stroke-width:1.4;margin-left:8px}
+.map-lg svg:first-child{margin-left:0}
+.map-lg svg.h{stroke:var(--violet)}
+.map-lg svg.d{width:16px;stroke:var(--amber);stroke-dasharray:3 3}
+.mdl .mb .big.four{grid-template-columns:repeat(4,1fr)}
